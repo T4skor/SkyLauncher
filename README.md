@@ -30,7 +30,7 @@ Built with Rust and a Python engine. UI language: Spanish.
 
 Download the files from [GitHub Releases](https://github.com/T4skor/SkyLauncher/releases/latest). You do **not** need Rust, Cargo, or a compiler to install them.
 
-- **Windows 10/11 x64:** Download `SkyLauncher-0.3.0-windows-x64-setup.exe` and run it. Alternatively, unzip `SkyLauncher-0.3.0-windows-x64.zip` and run `SkyLauncher.exe` from the extracted folder (keep its `python/` folder beside it). No separate Python installation is needed. The binaries are unsigned, so Windows SmartScreen may warn you.
+- **Windows 10/11 x64:** Get `SkyLauncher-0.3.0-windows-x64-setup.exe` from the [Windows mod loader hotfix](https://github.com/T4skor/SkyLauncher/releases/tag/v0.3.0-windows.1) and run it. Alternatively, unzip `SkyLauncher-0.3.0-windows-x64.zip` from the same release and run `SkyLauncher.exe` from the extracted folder (keep its `python/` folder beside it). No separate Python installation is needed. The binaries are unsigned, so Windows SmartScreen may warn you.
 - **Arch Linux x86_64:** Download both `skylauncher-0.3.0-4-x86_64.pkg.tar.zst` and `python-minecraft-launcher-lib-8.0-1.1-any.pkg.tar.zst` from the same release. Install them together so pacman resolves the remaining system dependencies:
 
   ```bash

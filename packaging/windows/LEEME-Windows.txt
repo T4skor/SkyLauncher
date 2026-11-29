@@ -17,9 +17,9 @@ y keyring ya instalados. El launcher usa ese intérprete automáticamente y
 guarda la sesión Microsoft en el llavero de Windows (Credential Manager).
 
 JAVA
-El runtime de Minecraft lo descarga el launcher cuando hace falta. Para
-instalar un loader desde la pestaña Mods sí necesitas Java en el PATH o su
-ruta indicada en Ajustes.
+En modo automático, el launcher descarga y usa el Java de Minecraft para
+jugar e instalar los loaders que lo necesitan. Si no hay un runtime disponible,
+puedes indicar un ejecutable de Java compatible en Ajustes.
 
 DATOS
 Mundos, versiones, mods y ajustes se guardan en:
@@ -38,7 +38,7 @@ la skin que envía el servidor; desactívalo en Mods si usas SkinsRestorer.
 NOTAS
 - La primera instalación descarga varios GB y necesita Internet.
 - Requiere Windows 10/11 x64.
-- El launcher no trae cancelación de descargas ni instalador de Forge.
+- El launcher no trae cancelación de descargas.
 - Si el motor no arranca, comprueba que la carpeta "python" sigue junto al
   .exe y que el antivirus no la haya bloqueado.
 - Código fuente y licencia MIT: consulta el repositorio del proyecto.

@@ -161,15 +161,60 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(disabled.read_bytes(), b"second")
 
     def test_fabric_install_selects_and_persists_result(self):
-        with patch.object(backend.mc.mod_loader, "get_mod_loader") as get_loader, \
+        java = str(self.root / "Java con espacios" / "java.exe")
+        with patch.object(backend.shutil, "which", return_value=java) as which, \
+             patch.object(backend.mc.mod_loader, "get_mod_loader") as get_loader, \
              patch.object(backend, "installed"), patch.object(backend, "emit") as emit:
             get_loader.return_value.install.return_value = "fabric-loader-test-1.21"
-            backend.dispatch(dict(action="fabric_install", client_id="", java="/custom/java",
+            backend.dispatch(dict(action="fabric_install", client_id="", java=f'"{java}"',
                                   version="1.21", ram=4, snapshots=False))
+            which.assert_called_once_with(java)
             get_loader.assert_called_once_with("fabric")
-            self.assertEqual(get_loader.return_value.install.call_args.kwargs["java"], "/custom/java")
+            self.assertEqual(get_loader.return_value.install.call_args.kwargs["java"], java)
             emit.assert_any_call("selected_version", version="fabric-loader-test-1.21")
             self.assertEqual(json.loads(backend.CONFIG.read_text())["version"], "fabric-loader-test-1.21")
+
+    def test_loader_downloads_minecraft_java_when_no_java_is_on_path(self):
+        req = self.profile_request(action="loader_install", loader="fabric")
+        java = str(backend.GAME / "runtime" / "bin" / "java.exe")
+        with patch.object(backend.shutil, "which", return_value=None) as which, \
+             patch.object(backend.mc.runtime, "get_version_runtime_information",
+                          return_value={"name": "java-runtime-delta", "javaMajorVersion": 21}) as info, \
+             patch.object(backend.mc.runtime, "get_executable_path", side_effect=[None, java]), \
+             patch.object(backend.mc.runtime, "install_jvm_runtime") as install_runtime, \
+             patch.object(backend.mc.mod_loader, "get_mod_loader") as get_loader, \
+             patch.object(backend, "installed"), patch.object(backend, "emit"):
+            install_loader = get_loader.return_value.install
+            install_loader.return_value = "fabric-loader-test-1.21.1"
+            backend.dispatch(req)
+
+            info.assert_called_once_with("1.21.1", backend.GAME)
+            callback = install_runtime.call_args.kwargs["callback"]
+            install_runtime.assert_called_once_with("java-runtime-delta", backend.GAME, callback=callback)
+            install_loader.assert_called_once_with("1.21.1", str(backend.GAME), java=java, callback=callback)
+            which.assert_not_called()
+
+    def test_quilt_installs_from_metadata_in_a_directory_with_spaces(self):
+        req = self.profile_request(action="loader_install", loader="quilt")
+        game = self.root / "Datos de José" / "minecraft"
+        version = "quilt-loader-0.30.2-1.21.1"
+        metadata = {"id": version, "inheritsFrom": "1.21.1", "type": "release",
+                    "releaseTime": "2024-08-08T12:24:45+00:00"}
+        with patch.object(backend, "GAME", game), patch.object(backend, "emit") as emit, \
+             patch.object(backend.mc.mod_loader, "get_mod_loader") as get_loader, \
+             patch.object(backend, "fetch_json", return_value=metadata) as fetch, \
+             patch.object(backend.mc.install, "install_minecraft_version") as install:
+            loader = get_loader.return_value
+            loader.get_latest_loader_version.return_value = "0.30.2"
+            loader.get_installed_version.return_value = version
+            backend.dispatch(req)
+
+            fetch.assert_called_once_with(
+                "https://meta.quiltmc.org/v3/versions/loader/1.21.1/0.30.2/profile/json", "meta.quiltmc.org")
+            self.assertEqual(json.loads((game / "versions" / version / f"{version}.json").read_text()), metadata)
+            self.assertEqual(install.call_args.args, (version, game))
+            loader.install.assert_not_called()
+            emit.assert_any_call("selected_version", version=version)
 
     def test_login_passes_validated_state_and_pkce_without_exposing_token(self):
         backend.pending = ("client", "state", "verifier")
@@ -394,11 +439,16 @@ class BackendTests(unittest.TestCase):
                 p = self.make_profile()
                 req = self.profile_request(action="loader_install", loader=loader, local_profile=p["id"])
                 with patch.object(backend.mc.mod_loader, "get_mod_loader") as get_loader, \
-                     patch.object(backend, "installed"), patch.object(backend, "emit"):
-                    get_loader.return_value.install.return_value = loader + "-installed"
+                     patch.object(backend, "install_quilt", return_value=loader + "-installed") as quilt, \
+                     patch.object(backend, "loader_java"), patch.object(backend, "installed"), patch.object(backend, "emit"):
+                    install = get_loader.return_value.install
+                    install.return_value = loader + "-installed"
                     backend.dispatch(req)
                     get_loader.assert_called_once_with(loader)
-                    self.assertEqual(get_loader.return_value.install.call_args.args[0], "1.21.1")
+                    if loader == "quilt":
+                        self.assertEqual(quilt.call_args.args[1], "1.21.1")
+                    else:
+                        self.assertEqual(install.call_args.args[0], "1.21.1")
                 self.assertEqual(backend.find_profile(p["id"])["version"], loader + "-installed")
 
     def test_loader_switch_resolves_base_and_rejects_unsupported(self):
@@ -406,7 +456,7 @@ class BackendTests(unittest.TestCase):
         req = self.profile_request(action="loader_install", loader="forge")
         req["version"] = version
         with patch.object(backend.mc.mod_loader, "get_mod_loader") as get_loader, \
-             patch.object(backend, "emit"):
+             patch.object(backend, "loader_java"), patch.object(backend, "emit"):
             get_loader.return_value.install.side_effect = backend.mc.exceptions.UnsupportedVersion("1.21.1")
             with self.assertRaisesRegex(backend.UserError, "Forge no admite"):
                 backend.dispatch(req)

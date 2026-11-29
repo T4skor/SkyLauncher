@@ -164,9 +164,10 @@ impl Launcher {
         let (tx, events) = mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
+            // Some Java installers also write to this pipe, using the system encoding.
+            for line in BufReader::new(output).split(b'\n') {
                 let Ok(line) = line else { break };
-                if let Ok(event) = serde_json::from_str(&line) {
+                if let Ok(event) = serde_json::from_slice(&line) {
                     if tx.send(event).is_err() {
                         return;
                     }
@@ -2296,7 +2297,7 @@ impl Launcher {
                                     ui,
                                     theme::GOLD,
                                     "Java",
-                                    "Automático para jugar; Java instalado puede ser necesario para los loaders.",
+                                    "Usa el Java de Minecraft para jugar e instalar loaders o elige un ejecutable.",
                                     |ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.java)

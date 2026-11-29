@@ -16,7 +16,8 @@ import zlib
 import time
 import tempfile
 import base64
-from urllib.parse import urlparse, urlencode
+from threading import Lock
+from urllib.parse import quote, urlparse, urlencode
 
 import minecraft_launcher_lib as mc
 import requests
@@ -33,6 +34,7 @@ MAX_SKIN = 2 * 1024 * 1024
 profile_client = ""
 profile_deadline = 0.
 session_refresh_token = ""
+event_lock = Lock()
 
 
 class UserError(Exception):
@@ -171,7 +173,9 @@ def manage_mod(req):
 
 
 def emit(kind, **fields):
-    print(json.dumps({"event": kind, **fields}), flush=True)
+    # Download callbacks may emit progress concurrently.
+    with event_lock:
+        print(json.dumps({"event": kind, **fields}), flush=True)
 
 
 def status(text):
@@ -643,6 +647,34 @@ def base_version_and_loader(version):
         version = parent
 
 
+def loader_java(version, configured, callback):
+    if configured.strip():
+        # The installer runs from a temporary directory, so resolve Java here.
+        executable = shutil.which(os.path.expanduser(configured.strip().strip('"')))
+        if not executable:
+            raise UserError("No se encontró el ejecutable de Java de Ajustes. Elige otro o usa el modo automático.")
+        return os.path.abspath(executable)
+
+    runtime = mc.runtime.get_version_runtime_information(version, GAME)
+    if runtime:
+        component = runtime["name"]
+        executable = mc.runtime.get_executable_path(component, GAME)
+        if not executable:
+            status(f"Preparando Java {runtime['javaMajorVersion']} para Minecraft {version}…")
+            try:
+                mc.runtime.install_jvm_runtime(component, GAME, callback=callback)
+            except (mc.exceptions.VersionNotFound, mc.exceptions.PlatformNotSupported):
+                pass  # Try system Java when Mojang has no runtime for this platform.
+            executable = mc.runtime.get_executable_path(component, GAME)
+        if executable:
+            return os.path.abspath(executable)
+
+    executable = shutil.which("java")
+    if executable:
+        return os.path.abspath(executable)
+    raise UserError(f"No se encontró Java para Minecraft {version}. Selecciona un ejecutable compatible en Ajustes → Java.")
+
+
 def fetch_bytes(url, limit, hosts):
     """Only documented HTTPS providers; reject redirects rather than following arbitrary hosts."""
     parsed = urlparse(url)
@@ -667,6 +699,25 @@ def fetch_json(url, host):
         return json.loads(fetch_bytes(url, 4 * 1024 * 1024, {host}))
     except (ValueError, UnicodeError):
         raise UserError("El servicio devolvió una respuesta no válida.") from None
+
+
+def install_quilt(loader, base, callback):
+    if not loader.is_minecraft_version_supported(base):
+        raise mc.exceptions.UnsupportedVersion(base)
+    release = loader.get_latest_loader_version(base)
+    version = loader.get_installed_version(base, release)
+    host = "meta.quiltmc.org"
+    # The Quilt installer splits directory arguments on spaces; use its official launcher profile instead.
+    profile_url = f"https://{host}/v3/versions/loader/{quote(base, safe='')}/{quote(release, safe='')}/profile/json"
+    metadata = fetch_json(profile_url, host)
+    if not isinstance(metadata, dict) or metadata.get("id") != version or metadata.get("inheritsFrom") != base:
+        raise UserError("Quilt devolvió un perfil que no coincide con la versión solicitada.")
+
+    directory = version_dir(version)
+    directory.mkdir(parents=True, exist_ok=True)
+    write_json(directory / f"{version}.json", metadata)
+    mc.install.install_minecraft_version(version, GAME, callback=callback)
+    return version
 
 
 def mod_catalog_context(req):
@@ -1306,12 +1357,23 @@ def dispatch(req):
         base, _ = base_version_and_loader(cfg["version"])
         status("Instalando " + LOADERS[loader_id] + " para " + base + "…")
         loader = mc.mod_loader.get_mod_loader(loader_id)
+        callback = installation_callbacks()
         try:
-            version = loader.install(base, str(GAME),
-                                     java=os.path.expanduser(cfg["java"].strip()) or None,
-                                     callback=installation_callbacks())
+            if loader_id == "quilt":
+                version = install_quilt(loader, base, callback)
+            else:
+                java = loader_java(base, cfg["java"], callback)
+                version = loader.install(base, os.path.abspath(GAME), java=java, callback=callback)
         except mc.exceptions.UnsupportedVersion:
             raise UserError(LOADERS[loader_id] + " no admite Minecraft " + base + ". Elige otra versión.") from None
+        except mc.exceptions.VersionNotFound:
+            raise UserError(f"No se encontró una versión necesaria para instalar {LOADERS[loader_id]} con Minecraft {base}.") from None
+        except subprocess.CalledProcessError as exc:
+            raise UserError(f"El instalador de {LOADERS[loader_id]} para Minecraft {base} terminó con código {exc.returncode}. "
+                            "Si elegiste Java manualmente, prueba el modo automático en Ajustes → Java.") from None
+        except requests.RequestException:
+            raise UserError(f"No se pudo descargar lo necesario para instalar {LOADERS[loader_id]} para Minecraft {base}. "
+                            "Comprueba tu conexión y vuelve a intentarlo.") from None
         req["version"] = version
         settings(req)
         if req.get("offline") and req.get("local_profile"):
