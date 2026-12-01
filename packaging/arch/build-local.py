@@ -16,7 +16,8 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     "Cargo.toml", "Cargo.lock", "backend.py", "requirements.txt", "LICENSE", "README.md",
-    "assets/Tektur-Medium.ttf", "assets/Tektur-OFL.txt",
+    "assets/BarlowSemiCondensed-SemiBold.ttf", "assets/Barlow-OFL.txt",
+    "assets/skylauncher-icon.png", "assets/launch-landscape.png",
     "packaging/arch/PKGBUILD", "packaging/arch/build-local.py",
     "packaging/arch/skylauncher.desktop", "packaging/arch/skylauncher.svg",
     "packaging/arch/python-minecraft-launcher-lib/PKGBUILD",

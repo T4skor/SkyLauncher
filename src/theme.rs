@@ -5,20 +5,25 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-pub const NIGHT: Color32 = Color32::from_rgb(11, 17, 32);
-pub const PANEL: Color32 = Color32::from_rgb(23, 31, 51);
-pub const PANEL_HI: Color32 = Color32::from_rgb(31, 41, 66);
-pub const BORDER: Color32 = Color32::from_rgb(51, 64, 92);
-const CONTROL_BORDER: Color32 = Color32::from_rgb(112, 129, 157);
-pub const TEXT: Color32 = Color32::from_rgb(233, 239, 247);
-pub const MUTED: Color32 = Color32::from_rgb(170, 183, 204);
-pub const GRASS: Color32 = Color32::from_rgb(116, 201, 107);
-pub const GRASS_DARK: Color32 = Color32::from_rgb(63, 122, 57);
-pub const GOLD: Color32 = Color32::from_rgb(242, 193, 78);
-pub const SKY_BLUE: Color32 = Color32::from_rgb(122, 170, 226);
-pub const STONE: Color32 = Color32::from_rgb(124, 135, 155);
-pub const REDSTONE: Color32 = Color32::from_rgb(226, 105, 92);
-pub const INK: Color32 = Color32::from_rgb(12, 19, 34);
+// Pulso: matte violet surfaces, lilac actions and soft white type.
+pub const NIGHT: Color32 = Color32::from_rgb(0x19, 0x17, 0x24);
+pub const RAIL: Color32 = Color32::from_rgb(0x1e, 0x1b, 0x2c);
+pub const PANEL: Color32 = Color32::from_rgb(0x25, 0x22, 0x39);
+pub const PANEL_HI: Color32 = Color32::from_rgb(0x2b, 0x27, 0x40);
+pub const BORDER: Color32 = Color32::from_rgb(0x45, 0x40, 0x5a);
+const CONTROL_BORDER: Color32 = Color32::from_rgb(0x7c, 0x72, 0x94);
+const CONTROL_HOVER: Color32 = Color32::from_rgb(0x32, 0x2b, 0x48);
+const CONTROL_ACTIVE: Color32 = Color32::from_rgb(0x3d, 0x31, 0x56);
+pub const TEXT: Color32 = Color32::from_rgb(0xf3, 0xef, 0xfc);
+pub const MUTED: Color32 = Color32::from_rgb(0xbe, 0xb5, 0xce);
+const LILAC: Color32 = Color32::from_rgb(0xc9, 0xb6, 0xff);
+pub const SKY_BLUE: Color32 = Color32::from_rgb(0xcb, 0xc7, 0xf9);
+pub const GRASS: Color32 = Color32::from_rgb(0xa9, 0xcc, 0xb0);
+pub const GRASS_DARK: Color32 = Color32::from_rgb(0x29, 0x3d, 0x39);
+pub const GOLD: Color32 = Color32::from_rgb(0xf1, 0xd0, 0x94);
+pub const STONE: Color32 = Color32::from_rgb(0x9a, 0xac, 0xc1);
+pub const REDSTONE: Color32 = Color32::from_rgb(0xf0, 0xa3, 0x9a);
+pub const INK: Color32 = NIGHT;
 
 pub fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("display".into()))
@@ -27,12 +32,12 @@ pub fn display(size: f32) -> FontId {
 pub fn install(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
-        "tektur".to_owned(),
+        "barlow".to_owned(),
         Arc::new(FontData::from_static(include_bytes!(
-            "../assets/Tektur-Medium.ttf"
+            "../assets/BarlowSemiCondensed-SemiBold.ttf"
         ))),
     );
-    let mut chain = vec!["tektur".to_owned()];
+    let mut chain = vec!["barlow".to_owned()];
     if let Some(fallback) = fonts.families.get(&FontFamily::Proportional) {
         chain.extend(fallback.iter().cloned());
     }
@@ -47,26 +52,19 @@ pub fn install(ctx: &egui::Context) {
     style.visuals.panel_fill = Color32::TRANSPARENT;
     style.visuals.window_fill = PANEL;
     style.visuals.window_stroke = Stroke::new(1_f32, BORDER);
-    style.visuals.window_corner_radius = 6.into();
-    style.visuals.extreme_bg_color = Color32::from_rgb(9, 14, 26);
-    style.visuals.faint_bg_color = Color32::from_white_alpha(4);
-    style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(116, 201, 107, 60);
-    style.visuals.selection.stroke = Stroke::new(1_f32, GRASS);
-    style.visuals.hyperlink_color = GRASS;
+    style.visuals.window_corner_radius = 4.into();
+    style.visuals.extreme_bg_color = RAIL;
+    style.visuals.faint_bg_color = Color32::from_white_alpha(5);
+    style.visuals.selection.bg_fill = CONTROL_ACTIVE;
+    style.visuals.selection.stroke = Stroke::new(1_f32, SKY_BLUE);
+    style.visuals.hyperlink_color = SKY_BLUE;
+    style.visuals.warn_fg_color = GOLD;
+    style.visuals.error_fg_color = REDSTONE;
     for (widget, fill) in [
-        (
-            &mut style.visuals.widgets.noninteractive,
-            Color32::from_rgb(18, 25, 42),
-        ),
+        (&mut style.visuals.widgets.noninteractive, PANEL),
         (&mut style.visuals.widgets.inactive, PANEL_HI),
-        (
-            &mut style.visuals.widgets.hovered,
-            Color32::from_rgb(39, 50, 78),
-        ),
-        (
-            &mut style.visuals.widgets.active,
-            Color32::from_rgb(45, 58, 88),
-        ),
+        (&mut style.visuals.widgets.hovered, CONTROL_HOVER),
+        (&mut style.visuals.widgets.active, CONTROL_ACTIVE),
         (&mut style.visuals.widgets.open, PANEL_HI),
     ] {
         widget.corner_radius = 4.into();
@@ -76,24 +74,23 @@ pub fn install(ctx: &egui::Context) {
         widget.fg_stroke = Stroke::new(1_f32, TEXT);
         widget.expansion = 0.;
     }
-    style.visuals.widgets.noninteractive.bg_stroke =
-        Stroke::new(1_f32, Color32::from_white_alpha(10));
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, STONE);
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, BORDER);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, SKY_BLUE);
     // egui uses the active visuals for keyboard-focused built-in controls.
-    style.visuals.widgets.active.bg_stroke = Stroke::new(2_f32, GOLD);
-    style.visuals.widgets.open.bg_stroke = Stroke::new(1_f32, GRASS);
-    style.spacing.item_spacing = Vec2::new(10., 10.);
-    style.spacing.button_padding = Vec2::new(14., 9.);
-    style.spacing.interact_size = Vec2::new(44., 38.);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(2_f32, SKY_BLUE);
+    style.visuals.widgets.open.bg_stroke = Stroke::new(1_f32, SKY_BLUE);
+    style.spacing.item_spacing = Vec2::new(10., 8.);
+    style.spacing.button_padding = Vec2::new(12., 7.);
+    style.spacing.interact_size = Vec2::new(44., 36.);
     style.spacing.text_edit_width = 320.;
     style.spacing.slider_width = 220.;
     style.spacing.icon_width = 16.;
     style.spacing.icon_width_inner = 10.;
     style.spacing.icon_spacing = 8.;
-    style.animation_time = 0.14;
+    style.animation_time = 0.10;
     style
         .text_styles
-        .insert(egui::TextStyle::Heading, display(26.));
+        .insert(egui::TextStyle::Heading, display(28.));
     style
         .text_styles
         .insert(egui::TextStyle::Body, egui::FontId::proportional(15.));
@@ -106,135 +103,150 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-fn gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-/// Cubo isométrico: tres caras planas, sin degradados, para el aire de bloque.
-fn iso_cube(painter: &egui::Painter, center: Pos2, half: f32, accent: Color32, depth: f32) {
-    let lift = half * 0.55;
-    let top = center + Vec2::new(0., -lift);
-    let right = center + Vec2::new(half, 0.);
-    let bottom = center + Vec2::new(0., lift);
-    let left = center + Vec2::new(-half, 0.);
-    let down = Vec2::new(0., depth);
-    painter.add(egui::Shape::convex_polygon(
-        vec![top, right, bottom, left],
-        accent,
-        Stroke::NONE,
-    ));
-    painter.add(egui::Shape::convex_polygon(
-        vec![left, bottom, bottom + down, left + down],
-        accent.gamma_multiply(0.45),
-        Stroke::NONE,
-    ));
-    painter.add(egui::Shape::convex_polygon(
-        vec![bottom, right, right + down, bottom + down],
-        accent.gamma_multiply(0.65),
-        Stroke::NONE,
-    ));
-}
-
-/// Bloque de hierba: cara superior verde y laterales de tierra con su borde.
-fn iso_grass(painter: &egui::Painter, center: Pos2, half: f32, depth: f32) {
-    let lift = half * 0.55;
-    let top = center + Vec2::new(0., -lift);
-    let right = center + Vec2::new(half, 0.);
-    let bottom = center + Vec2::new(0., lift);
-    let left = center + Vec2::new(-half, 0.);
-    let down = Vec2::new(0., depth);
-    let dirt = Color32::from_rgb(139, 98, 63);
-    painter.add(egui::Shape::convex_polygon(
-        vec![top, right, bottom, left],
-        GRASS,
-        Stroke::NONE,
-    ));
-    for (index, (a, b)) in [(left, bottom), (bottom, right)].iter().enumerate() {
-        let band = (depth * 0.3).clamp(2., 6.);
-        let strip = Vec2::new(0., band);
-        painter.add(egui::Shape::convex_polygon(
-            vec![*a, *b, *b + down, *a + down],
-            GRASS.gamma_multiply(0.7),
-            Stroke::NONE,
-        ));
-        painter.add(egui::Shape::convex_polygon(
-            vec![*a + strip, *b + strip, *b + down, *a + down],
-            if index == 0 {
-                dirt.gamma_multiply(0.75)
-            } else {
-                dirt
-            },
-            Stroke::NONE,
-        ));
-    }
-}
-
 pub fn background(ctx: &egui::Context) {
-    let rect = ctx.screen_rect();
-    let painter = ctx.layer_painter(egui::LayerId::background());
-    gradient(&painter, rect, NIGHT, Color32::from_rgb(21, 29, 54));
-    // Cielo nocturno fijo: las mismas estrellas en cada arranque, sin ruido.
-    for (x, y, size, alpha) in [
-        (0.06, 0.12, 1., 80),
-        (0.13, 0.31, 2., 55),
-        (0.19, 0.08, 1., 70),
-        (0.24, 0.53, 1., 45),
-        (0.31, 0.22, 2., 70),
-        (0.37, 0.68, 1., 50),
-        (0.42, 0.14, 2., 60),
-        (0.48, 0.44, 1., 40),
-        (0.54, 0.90, 1., 45),
-        (0.58, 0.29, 1., 65),
-        (0.63, 0.61, 2., 40),
-        (0.69, 0.19, 2., 80),
-        (0.74, 0.47, 1., 55),
-        (0.79, 0.77, 1., 40),
-        (0.84, 0.34, 1., 60),
-        (0.89, 0.09, 2., 70),
-        (0.93, 0.56, 1., 45),
-        (0.97, 0.24, 1., 55),
-        (0.03, 0.86, 1., 40),
-        (0.16, 0.94, 1., 45),
-    ] {
-        let center = rect.left_top() + Vec2::new(rect.width() * x, rect.height() * y);
-        painter.rect_filled(
-            Rect::from_center_size(center, Vec2::splat(size)),
-            0.,
-            Color32::from_white_alpha(alpha / 2),
-        );
-    }
+    ctx.layer_painter(egui::LayerId::background())
+        .rect_filled(ctx.screen_rect(), 0., NIGHT);
 }
 
 pub fn panel() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1_f32, BORDER))
-        .corner_radius(5)
-        .inner_margin(18)
+        .corner_radius(4)
+        .inner_margin(16)
+}
+
+pub fn load_landscape(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let image = image::load_from_memory_with_format(
+        include_bytes!("../assets/launch-landscape.png"),
+        image::ImageFormat::Png,
+    )
+    .ok()?
+    .into_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    Some(ctx.load_texture(
+        "launch_landscape",
+        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+pub fn launch_banner(
+    ui: &mut Ui,
+    landscape: Option<&egui::TextureHandle>,
+    height: f32,
+    compact: bool,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0., PANEL_HI);
+    if let Some(image) = landscape {
+        let size = image.size_vec2();
+        let cover = (rect.width() / size.x).max(rect.height() / size.y);
+        let visible = rect.size() / cover / size;
+        let offset = (Vec2::splat(1.) - visible) * Vec2::new(0.62, 0.55);
+        let uv = Rect::from_min_size(offset.to_pos2(), visible);
+        painter.image(image.id(), rect, uv, Color32::WHITE);
+    }
+    let mut shade = egui::Mesh::default();
+    shade.colored_vertex(
+        rect.left_top(),
+        Color32::from_rgba_unmultiplied(26, 14, 44, 90),
+    );
+    shade.colored_vertex(rect.right_top(), Color32::TRANSPARENT);
+    shade.colored_vertex(
+        rect.left_bottom(),
+        Color32::from_rgba_unmultiplied(27, 17, 44, 240),
+    );
+    shade.colored_vertex(
+        rect.right_bottom(),
+        Color32::from_rgba_unmultiplied(27, 17, 44, 105),
+    );
+    shade.add_triangle(0, 1, 2);
+    shade.add_triangle(1, 3, 2);
+    painter.add(egui::Shape::mesh(shade));
+    let inset = if compact { 20. } else { 32. };
+    let title_area = rect.shrink(inset);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(title_area)
+            .layout(egui::Layout::bottom_up(egui::Align::Min)),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            ui.label(
+                RichText::new("Java Edition")
+                    .size(if compact { 16. } else { 19. })
+                    .color(TEXT),
+            );
+            ui.label(
+                RichText::new("Minecraft")
+                    .font(display(if compact { 45. } else { 62. }))
+                    .color(TEXT),
+            );
+        },
+    );
 }
 
 pub fn header(ui: &mut Ui, title: &str, subtitle: &str) {
-    ui.label(RichText::new(title).font(display(27.)).color(TEXT));
-    ui.add_space(2.);
-    ui.label(RichText::new(subtitle).size(14.).color(MUTED));
-    ui.add_space(14.);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.;
+        ui.label(RichText::new(title).font(display(28.)).color(TEXT));
+        if !subtitle.is_empty() {
+            ui.label(RichText::new(subtitle).size(14.).color(MUTED));
+        }
+    });
+    ui.add_space(6.);
 }
 
-fn block_icon(ui: &mut Ui, accent: Color32, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let center = rect.center() + Vec2::new(0., size * 0.08);
-    if accent == GRASS {
-        iso_grass(ui.painter(), center, size * 0.34, size * 0.26);
+pub fn version_option(ui: &mut Ui, name: &str, selected: bool, width: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 38.), Sense::click());
+    let fill = if selected {
+        CONTROL_ACTIVE
+    } else if response.hovered() {
+        PANEL_HI
     } else {
-        iso_cube(ui.painter(), center, size * 0.34, accent, size * 0.26);
+        Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4., fill);
+    if selected {
+        painter.vline(
+            rect.left() + 1.,
+            rect.top() + 7. ..=rect.bottom() - 7.,
+            Stroke::new(2_f32, LILAC),
+        );
     }
+    let mut label =
+        egui::text::LayoutJob::simple(name.to_owned(), display(17.), TEXT, (width - 24.).max(1.));
+    label.wrap.max_rows = 1;
+    label.wrap.break_anywhere = true;
+    let galley = painter.layout_job(label);
+    painter.galley(
+        rect.left_center() + Vec2::new(12., -galley.size().y * 0.5),
+        galley,
+        TEXT,
+    );
+    if response.has_focus() {
+        focus_ring(painter, rect);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            name,
+        )
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn focus_ring(painter: &egui::Painter, rect: Rect) {
+    painter.rect_stroke(
+        rect.expand(1.),
+        4.,
+        Stroke::new(2_f32, SKY_BLUE),
+        StrokeKind::Outside,
+    );
 }
 
 /// Marca de ayuda discreta: el texto largo vive aquí, no en la página.
@@ -256,12 +268,7 @@ pub fn help(ui: &mut Ui, text: &str) {
         MUTED,
     );
     if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(1.),
-            4.,
-            Stroke::new(2_f32, GOLD),
-            StrokeKind::Outside,
-        );
+        focus_ring(painter, rect);
         response.show_tooltip_text(text);
     }
     response.widget_info(|| {
@@ -288,16 +295,26 @@ pub fn block<R>(
     description: &str,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    panel().inner_margin(16).show(ui, |ui| {
+    egui::Frame::new().show(ui, |ui| {
         ui.set_width(ui.available_width());
+        let rule = ui.next_widget_position() + Vec2::new(0., 0.5);
+        ui.painter().hline(
+            rule.x..=rule.x + ui.available_width(),
+            rule.y,
+            Stroke::new(1_f32, BORDER),
+        );
+        ui.painter().hline(
+            rule.x..=rule.x + 18_f32.min(ui.available_width()),
+            rule.y,
+            Stroke::new(1_f32, if accent == GRASS { SKY_BLUE } else { accent }),
+        );
+        ui.add_space(9.);
         ui.horizontal(|ui| {
-            block_icon(ui, accent, 22.);
-            ui.label(RichText::new(title).font(display(16.)).color(TEXT));
+            ui.label(RichText::new(title).font(display(17.)).color(TEXT));
             if !description.is_empty() {
                 help(ui, description);
             }
         });
-        ui.add_space(8.);
         contents(ui)
     })
 }
@@ -313,20 +330,28 @@ pub enum Tone {
     Danger,
 }
 
-fn tone_colors(tone: Tone) -> (Color32, Color32, Color32, Color32) {
+fn tone_colors(tone: Tone) -> (Color32, Color32, Color32, Color32, Color32) {
     match tone {
-        Tone::Primary => (GRASS, Color32::from_rgb(138, 217, 127), GRASS_DARK, INK),
+        Tone::Primary => (
+            LILAC,
+            Color32::from_rgb(222, 208, 255),
+            Color32::from_rgb(176, 150, 245),
+            INK,
+            Color32::TRANSPARENT,
+        ),
         Tone::Quiet => (
             PANEL_HI,
-            Color32::from_rgb(40, 52, 80),
-            Color32::from_rgb(13, 20, 35),
+            CONTROL_HOVER,
+            CONTROL_ACTIVE,
             TEXT,
+            CONTROL_BORDER,
         ),
         Tone::Danger => (
-            Color32::from_rgb(90, 42, 51),
-            Color32::from_rgb(116, 54, 62),
-            Color32::from_rgb(42, 18, 24),
-            Color32::from_rgb(255, 217, 212),
+            Color32::from_rgb(60, 40, 48),
+            Color32::from_rgb(79, 47, 54),
+            Color32::from_rgb(94, 52, 59),
+            REDSTONE,
+            Color32::from_rgb(171, 106, 105),
         ),
     }
 }
@@ -365,56 +390,26 @@ pub fn button_icon_state(
         0.
     };
     let pressed = enabled && response.is_pointer_button_down_on();
-    let (base, hover_fill, edge, ink) = tone_colors(tone);
-    let (face, edge, ink, border) = if enabled {
-        (
-            base.lerp_to_gamma(hover_fill, hover * 0.7),
-            edge,
-            ink,
-            if tone == Tone::Primary {
-                edge
-            } else {
-                CONTROL_BORDER
-            },
-        )
+    let (base, hover_fill, pressed_fill, ink, border) = tone_colors(tone);
+    let (fill, ink, border) = if !enabled {
+        (PANEL_HI, MUTED, BORDER)
+    } else if pressed {
+        (pressed_fill, ink, border)
     } else {
-        (
-            Color32::from_rgb(32, 42, 62),
-            Color32::from_rgb(18, 25, 40),
-            MUTED,
-            BORDER,
-        )
+        (base.lerp_to_gamma(hover_fill, hover), ink, border)
     };
-    let lift = if pressed { 2. } else { 0. };
     let painter = ui.painter();
-    let face_rect = Rect::from_min_max(
-        rect.min + Vec2::new(0., lift),
-        rect.max - Vec2::new(0., if pressed { 1. } else { 3. }),
-    );
     painter.rect(
         rect,
-        5.,
-        edge,
-        Stroke::new(1_f32, border),
-        StrokeKind::Inside,
-    );
-    painter.rect_filled(face_rect, 5., face);
-    painter.rect_stroke(
-        face_rect,
-        5.,
+        4.,
+        fill,
         Stroke::new(1_f32, border),
         StrokeKind::Inside,
     );
     if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.),
-            6.,
-            Stroke::new(2_f32, GOLD),
-            StrokeKind::Outside,
-        );
+        focus_ring(painter, rect);
     }
-    let color = if enabled { ink } else { MUTED };
-    draw_label(painter, face_rect, icon, text, color);
+    draw_label(painter, rect, icon, text, ink);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
     if enabled {
         response
@@ -503,14 +498,10 @@ pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> bool {
     };
     let painter = ui.painter();
     let (fill, stroke, color) = if selected {
-        (
-            Color32::from_rgba_unmultiplied(116, 201, 107, 46),
-            Stroke::new(1_f32, GRASS),
-            GRASS,
-        )
+        (CONTROL_ACTIVE, Stroke::new(1_f32, SKY_BLUE), TEXT)
     } else {
         (
-            PANEL_HI.lerp_to_gamma(Color32::from_rgb(42, 54, 82), hover),
+            PANEL.lerp_to_gamma(CONTROL_HOVER, hover),
             Stroke::new(1_f32, CONTROL_BORDER),
             if hover > 0.5 { TEXT } else { MUTED },
         )
@@ -522,7 +513,7 @@ pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> bool {
                 Pos2::new(rect.left() + 12., rect.bottom() - 4.),
                 Pos2::new(rect.right() - 12., rect.bottom() - 4.),
             ],
-            Stroke::new(1_f32, GRASS),
+            Stroke::new(1_f32, SKY_BLUE),
         );
     }
     painter.galley(
@@ -535,12 +526,7 @@ pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> bool {
         },
     );
     if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.),
-            5.,
-            Stroke::new(2_f32, GOLD),
-            StrokeKind::Outside,
-        );
+        focus_ring(painter, rect);
     }
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, text)
@@ -583,17 +569,17 @@ pub fn option_card(
     };
     let painter = ui.painter();
     let fill = if selected {
-        Color32::from_rgb(30, 49, 43)
+        PANEL_HI
     } else {
-        PANEL_HI.lerp_to_gamma(Color32::from_rgb(40, 52, 80), hover)
+        PANEL.lerp_to_gamma(CONTROL_HOVER, hover)
     };
     painter.rect(
         rect,
-        6.,
+        4.,
         fill,
         Stroke::new(
             if selected { 1.5_f32 } else { 1.0_f32 },
-            if selected { GRASS } else { CONTROL_BORDER },
+            if selected { SKY_BLUE } else { CONTROL_BORDER },
         ),
         StrokeKind::Inside,
     );
@@ -605,17 +591,17 @@ pub fn option_card(
         painter,
         slot,
         icon,
-        if selected { GRASS } else { MUTED },
+        if selected { SKY_BLUE } else { MUTED },
         1.8,
     );
     let dot = Pos2::new(rect.right() - 22., rect.top() + 22.);
     painter.circle_stroke(
         dot,
         7.,
-        Stroke::new(1.5_f32, if selected { GRASS } else { STONE }),
+        Stroke::new(1.5_f32, if selected { SKY_BLUE } else { STONE }),
     );
     if selected {
-        painter.circle_filled(dot, 3.5, GRASS);
+        painter.circle_filled(dot, 3.5, SKY_BLUE);
     }
     let text_x = rect.left() + 54.;
     let title_pos = Pos2::new(text_x, rect.top() + 14.);
@@ -623,12 +609,7 @@ pub fn option_card(
     painter.galley(title_pos, title_galley, TEXT);
     painter.galley(description_pos, description_galley, MUTED);
     if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.),
-            7.,
-            Stroke::new(2_f32, GOLD),
-            StrokeKind::Outside,
-        );
+        focus_ring(painter, rect);
     }
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -649,13 +630,7 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
     let galley = ui.fonts(|fonts| fonts.layout_no_wrap(text.to_owned(), font, color));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 16., 20.), Sense::hover());
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        3.,
-        color.gamma_multiply(0.22),
-        Stroke::new(1_f32, color.gamma_multiply(0.55)),
-        StrokeKind::Inside,
-    );
+    status_fill(painter, rect, color);
     painter.galley(rect.center() - galley.size() / 2., galley, color);
 }
 
@@ -666,13 +641,7 @@ pub fn badge_icon(ui: &mut Ui, icon: Icon, text: &str, color: Color32) {
     let width = galley.size().x + 38.;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.), Sense::hover());
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        3.,
-        color.gamma_multiply(0.22),
-        Stroke::new(1_f32, color.gamma_multiply(0.55)),
-        StrokeKind::Inside,
-    );
+    status_fill(painter, rect, color);
     let slot = Rect::from_center_size(
         Pos2::new(rect.left() + 13., rect.center().y),
         Vec2::splat(11.),
@@ -685,88 +654,80 @@ pub fn badge_icon(ui: &mut Ui, icon: Icon, text: &str, color: Color32) {
     );
 }
 
+fn status_fill(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let fill = if color == GRASS {
+        GRASS_DARK
+    } else {
+        color.gamma_multiply(0.14)
+    };
+    painter.rect_filled(rect, 3., fill);
+}
+
 pub fn progress(ui: &mut Ui, value: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.), Sense::hover());
+    let progress = value.clamp(0., 1.);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator);
+        info.value = Some((f64::from(progress) * 100.).floor());
+        info
+    });
     let painter = ui.painter();
-    painter.rect_filled(rect, 3., Color32::from_black_alpha(120));
-    painter.rect_stroke(rect, 3., Stroke::new(1_f32, BORDER), StrokeKind::Inside);
-    let segments = 40;
-    let gap = 2.;
-    let cell = (rect.width() - gap) / segments as f32;
-    let filled = (value.clamp(0., 1.) * segments as f32).round() as usize;
-    for index in 0..filled {
-        let x = rect.left() + index as f32 * cell + gap * 0.5;
-        let segment = Rect::from_min_max(
-            Pos2::new(x, rect.top() + 3.),
-            Pos2::new(x + cell - gap, rect.bottom() - 3.),
-        );
-        painter.rect_filled(segment, 0., GRASS);
+    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 5.));
+    painter.rect_filled(track, 2., CONTROL_ACTIVE);
+    let width = track.width() * progress;
+    if width > 0. {
+        let fill = Rect::from_min_size(track.min, Vec2::new(width, track.height()));
+        painter.rect_filled(fill, 2., if progress >= 1. { GRASS } else { SKY_BLUE });
     }
 }
 
-fn nav_icon(painter: &egui::Painter, center: Pos2, index: usize, color: Color32) {
-    let icon = match index {
-        0 => Icon::Play,
-        1 => Icon::Grid,
-        2 => Icon::User,
-        3 => Icon::Cube,
-        _ => Icon::Sliders,
-    };
-    icons::paint(
-        painter,
-        Rect::from_center_size(center, Vec2::splat(18.)),
-        icon,
-        color,
-        1.8,
-    );
-}
-
 pub fn nav(ui: &mut Ui, index: usize, selected: bool, name: &str) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.), Sense::click());
-    let response = response.on_hover_text(format!("Atajo: Ctrl+{}", index + 1));
-    let hover = ui
-        .ctx()
-        .animate_bool(response.id, response.hovered() && !selected);
+    let icon_only = index == 4;
+    let width = if icon_only { 38. } else { 94. };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.), Sense::click());
+    let response = response.on_hover_text(format!("{name} · Ctrl+{}", index + 1));
     let painter = ui.painter();
-    let fill = if selected {
-        Color32::from_rgb(37, 57, 51)
+    let color = if selected || response.hovered() {
+        TEXT
     } else {
-        PANEL.lerp_to_gamma(PANEL_HI, hover)
+        MUTED
     };
-    painter.rect(
-        rect,
-        4.,
-        fill,
-        if selected {
-            Stroke::new(1_f32, GRASS.gamma_multiply(0.65))
-        } else {
-            Stroke::NONE
-        },
-        StrokeKind::Inside,
-    );
-    let color = if selected || hover > 0.5 { TEXT } else { MUTED };
-    let slot = Rect::from_center_size(rect.left_center() + Vec2::new(24., 0.), Vec2::splat(28.));
-    nav_icon(
-        painter,
-        slot.center(),
-        index,
-        if selected { GRASS } else { color },
-    );
-    painter.text(
-        rect.left_center() + Vec2::new(48., 0.),
-        Align2::LEFT_CENTER,
-        name,
-        FontId::proportional(15.),
-        color,
-    );
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(1.),
+    if icon_only {
+        let slot = Rect::from_center_size(rect.center(), Vec2::splat(32.));
+        painter.rect(
+            slot,
             5.,
-            Stroke::new(2_f32, GOLD),
-            StrokeKind::Outside,
+            if selected || response.hovered() {
+                PANEL_HI
+            } else {
+                PANEL
+            },
+            Stroke::new(1_f32, if selected { LILAC } else { BORDER }),
+            StrokeKind::Inside,
         );
+        icons::paint(painter, slot.shrink(8.), Icon::Sliders, color, 1.7);
+    } else {
+        if response.hovered() {
+            painter.rect_filled(rect.shrink(3.), 4., PANEL);
+        }
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            name,
+            FontId::proportional(14.),
+            color,
+        );
+        if selected {
+            painter.hline(
+                (rect.left() + 14.)..=(rect.right() - 14.),
+                rect.bottom() - 1.,
+                Stroke::new(2_f32, LILAC),
+            );
+        }
+    }
+    if response.has_focus() {
+        focus_ring(painter, rect.shrink(2.));
     }
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -782,47 +743,48 @@ pub fn nav(ui: &mut Ui, index: usize, selected: bool, name: &str) -> bool {
 }
 
 pub fn brand(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(52., 40.), Sense::hover());
-    let painter = ui.painter();
-    iso_grass(painter, rect.center() + Vec2::new(-8., 0.), 11., 9.);
-    iso_cube(painter, rect.center() + Vec2::new(10., -7.), 6., GOLD, 5.);
-    ui.label(RichText::new("SkyLauncher").font(display(21.)).color(TEXT));
-    ui.label(RichText::new("by T4skor").size(12.).color(MUTED));
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(26.), Sense::hover());
+        let at = |x, y| rect.min + Vec2::new(x, y);
+        let stroke = Stroke::new(1.8_f32, LILAC);
+        ui.painter().add(egui::Shape::closed_line(
+            vec![at(2., 11.), at(13., 4.), at(24., 11.), at(13., 18.)],
+            stroke,
+        ));
+        ui.painter().add(egui::Shape::line(
+            vec![at(2., 16.), at(13., 23.), at(24., 16.)],
+            stroke,
+        ));
+        ui.label(RichText::new("SkyLauncher").font(display(21.)).color(TEXT));
+    });
 }
 
-pub fn hero(ui: &mut Ui) {
-    // Real layout rather than absolute text positions: headings wrap at small sizes.
-    ui.horizontal(|ui| {
-        let artwork = ui.available_width() >= 640.;
-        let text_width = ui.available_width() - if artwork { 152. } else { 0. };
-        ui.allocate_ui_with_layout(
-            Vec2::new(text_width, 110.),
-            egui::Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                ui.set_min_width(text_width);
-                ui.add_space(8.);
-                ui.label(
-                    RichText::new("Minecraft Java Edition")
-                        .font(display(30.))
-                        .color(TEXT),
-                );
-                ui.label(
-                    RichText::new("Tu Minecraft, listo en un clic.")
-                        .size(15.)
-                        .color(MUTED),
-                );
-            },
+pub fn skin_stage(ui: &mut Ui, width: f32, height: f32, contents: impl FnOnce(&mut Ui)) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0., Color32::from_rgb(34, 27, 50));
+    let center = rect.center() + Vec2::new(0., height * 0.15);
+    let mut light = egui::Mesh::default();
+    light.colored_vertex(center, Color32::from_rgb(90, 69, 126));
+    let segments = 32;
+    for step in 0..segments {
+        let (sin, cos) = (step as f32 * std::f32::consts::TAU / segments as f32).sin_cos();
+        light.colored_vertex(
+            center + Vec2::new(cos * width * 0.53, sin * height * 0.65),
+            Color32::TRANSPARENT,
         );
-        if artwork {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(140., 110.), Sense::hover());
-            let painter = ui.painter_at(rect);
-            let base = rect.center();
-            iso_grass(&painter, base + Vec2::new(-25., 0.), 30., 26.);
-            iso_cube(&painter, base + Vec2::new(35., 20.), 18., STONE, 16.);
-            iso_cube(&painter, base + Vec2::new(22., -32.), 11., GOLD, 10.);
-        }
-    });
-    ui.add_space(8.);
+    }
+    for step in 0..segments {
+        light.add_triangle(0, step + 1, (step + 1) % segments + 1);
+    }
+    painter.add(egui::Shape::mesh(light));
+    let mut stage = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(8.))
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+    );
+    stage.set_clip_rect(stage.clip_rect().intersect(rect));
+    contents(&mut stage);
 }
 
 /// Front-facing paper doll using the real skin atlas, including the outer layer.

@@ -6,8 +6,8 @@
 Windows 10/11 x64 a partir del código de `mi-launcher/`:
 
 ```text
-dist/SkyLauncher-0.3.0-windows-x64.zip
-dist/SkyLauncher-0.3.0-windows-x64-setup.exe
+dist/SkyLauncher-0.4.0-windows-x64.zip
+dist/SkyLauncher-0.4.0-windows-x64-setup.exe
 dist/windows/SkyLauncher/SkyLauncher.exe
 dist/windows/SkyLauncher/python/…
 ```
@@ -118,9 +118,9 @@ Comprobar el contenido y el motor con el Python embebido. En Linux se puede usar
 Wine para una prueba de humo, aunque la validación final debe hacerse en Windows:
 
 ```sh
-unzip -l dist/SkyLauncher-0.3.0-windows-x64.zip | head
-sha256sum dist/SkyLauncher-0.3.0-windows-x64.zip \
-  dist/SkyLauncher-0.3.0-windows-x64-setup.exe
+unzip -l dist/SkyLauncher-0.4.0-windows-x64.zip | head
+sha256sum dist/SkyLauncher-0.4.0-windows-x64.zip \
+  dist/SkyLauncher-0.4.0-windows-x64-setup.exe
 
 cp backend.py dist/cache/test-backend.py
 WINEDEBUG=-all WINEPREFIX=/tmp/opencode/wine bash -c '

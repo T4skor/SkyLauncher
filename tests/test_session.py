@@ -1,5 +1,6 @@
 import base64
 import importlib.util
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import tempfile
@@ -49,6 +50,7 @@ class SessionTests(unittest.TestCase):
         self.vault = MemoryVault()
         values = {"DATA": self.root, "GAME": self.root / "minecraft",
                   "CONFIG": self.root / "config.json", "profile": None, "pending": None,
+                  "browser_login": None,
                   "profile_client": "", "profile_deadline": 0., "session_refresh_token": ""}
         for name, value in values.items():
             mock = patch.object(backend, name, value)
@@ -60,6 +62,7 @@ class SessionTests(unittest.TestCase):
         emit = patch.object(backend, "emit")
         self.emit = emit.start()
         self.addCleanup(emit.stop)
+        self.addCleanup(backend.cancel_browser_login)
 
     def response(self, refresh=REFRESH, access=ACCESS):
         return {"name": "Player", "id": "a" * 32, "access_token": access, "refresh_token": refresh}
@@ -83,7 +86,7 @@ class SessionTests(unittest.TestCase):
     def test_login_persists_refresh_only_and_keeps_pkce(self):
         with patch.object(backend.mc.microsoft_account, "get_secure_login_data",
                           return_value=("https://login.example", "state", "verifier")):
-            backend.dispatch({"action": "login", "client_id": "client"})
+            backend.dispatch({"action": "login", "client_id": "client", "manual": True})
         with patch.object(backend.mc.microsoft_account, "parse_auth_code_url", return_value="code") as parse, \
              patch.object(backend.mc.microsoft_account, "complete_login", return_value=self.response()) as login:
             backend.dispatch({"action": "complete_login", "url": "private-return-url"})
@@ -94,6 +97,44 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(backend.session_state()["restore"])
         self.assertEqual(json.loads(backend.CONFIG.read_text())["client_id"], "client")
         self.assert_no_leaks()
+
+    def test_browser_callback_validates_state_and_finishes_without_pasting(self):
+        backend.dispatch({"action": "login", "client_id": "client"})
+        attempt = backend.browser_login
+        self.emit.assert_any_call("login_url", url=attempt.url, automatic=True)
+
+        def get(path):
+            conn = HTTPConnection("localhost", attempt.server.server_port, timeout=3)
+            try:
+                conn.request("GET", path)
+                response = conn.getresponse()
+                return response.status, response.read().decode("utf-8")
+            finally:
+                conn.close()
+
+        with patch.object(backend.mc.microsoft_account, "complete_login", return_value=self.response()) as login:
+            self.assertEqual(get("/?state=wrong&code=discard")[0], 400)
+            backend.dispatch({"action": "login_poll"})
+            login.assert_not_called()
+            code = "PRIVATE-RETURN-CODE"
+            response, message = get(f"/?state={attempt.state}&code={code}")
+            self.assertEqual(response, 200)
+            self.assertNotIn(code, message)
+            backend.dispatch({"action": "login_poll"})
+            login.assert_called_once_with("client", None, attempt.redirect, code, attempt.verifier)
+        self.assertIsNone(backend.browser_login)
+        self.assertTrue(backend.session_state()["restore"])
+        self.assertNotIn(code, str(self.emit.call_args_list))
+        self.assert_no_leaks()
+
+    def test_cancel_browser_login_keeps_previous_session(self):
+        self.seed()
+        backend.dispatch({"action": "login", "client_id": "client"})
+        attempt = backend.browser_login
+        backend.dispatch({"action": "login_cancel"})
+        self.assertTrue(attempt.cancelled.is_set())
+        self.assertIsNone(backend.browser_login)
+        self.assertTrue(backend.session_state()["restore"])
 
     def test_restart_restores_and_rotates_refresh_token(self):
         self.seed()

@@ -282,9 +282,26 @@ class BackendTests(unittest.TestCase):
         original.unlink()
         self.assertEqual(backend.skin_path(p).read_bytes(), data)
         self.assertEqual(backend.find_profile(p["id"])["version"], "1.21.1")
+        self.assertEqual(backend.find_profile(p["id"])["skin_name"], "skin-64")
         self.assertNotEqual(backend.profile_game(p), backend.profile_game(q))
         self.assertNotEqual(backend.profile_game(p), backend.GAME)
         self.assertTrue((self.root / "profiles.json.bak").exists())
+
+    def test_microsoft_skin_library_uses_only_the_active_texture(self):
+        texture = "a" * 64
+        with patch.object(backend, "skin_request") as request, \
+             patch.object(backend, "texture_skin", return_value=self.root / "active.png") as fetch, \
+             patch.object(backend, "emit") as emit:
+            request.return_value.json.return_value = {"skins": [
+                {"state": "INACTIVE", "url": "https://example.com/ignored"},
+                {"state": "ACTIVE", "variant": "SLIM", "url": "https://textures.minecraft.net/texture/" + texture},
+            ]}
+            backend.dispatch({"action": "skin_current"})
+            fetch.assert_called_once_with(texture)
+            emit.assert_any_call("microsoft_skin", path=str(self.root / "active.png"), variant="slim")
+            request.return_value.json.return_value = {"skins": []}
+            backend.dispatch({"action": "skin_current"})
+            emit.assert_any_call("microsoft_skin", path="")
 
     def test_profile_update_keeps_id_and_does_not_persist_credentials(self):
         p = self.make_profile()
@@ -485,6 +502,45 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(options["token"], "0")
             self.assertEqual(popen.call_args.kwargs["cwd"], backend.profile_game(p))
 
+    def test_play_installs_selected_loader_before_launching_same_profile(self):
+        p = self.make_profile()
+        req = self.profile_request(action="play", play_loader="fabric", local_profile=p["id"])
+        version = "fabric-loader-0.20.1-1.21.1"
+        with patch.object(backend, "emit") as emit, patch.object(backend, "installed"), \
+             patch.object(backend, "install_loader_for", return_value=version) as install, \
+             patch.object(backend.mc.command, "get_minecraft_command", return_value=["java"]) as command, \
+             patch.object(backend.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            backend.dispatch(req)
+            self.assertEqual(install.call_args.args[:3], ("1.21.1", "fabric", ""))
+            self.assertEqual(command.call_args.args[:2], (version, str(backend.GAME)))
+            self.assertEqual(popen.call_args.kwargs["cwd"], backend.profile_game(p))
+            emit.assert_any_call("selected_version", version=version)
+            self.assertEqual(backend.find_profile(p["id"])["version"], version)
+
+    def test_first_play_does_not_save_the_skin_preview(self):
+        req = self.profile_request(action="play", skin_path=str(self.make_skin()), variant="slim")
+        with patch.object(backend, "emit"), \
+             patch.object(backend.mc.install, "install_minecraft_version", side_effect=backend.UserError("stop")):
+            with self.assertRaisesRegex(backend.UserError, "stop"):
+                backend.dispatch(req)
+        profiles = backend.profile_store()["profiles"]
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0]["skin"], "")
+
+    def test_failed_loader_install_does_not_change_saved_selection(self):
+        p = self.make_profile()
+        backend.settings(self.profile_request(local_profile=p["id"]))
+        saved = backend.CONFIG.read_bytes()
+        req = self.profile_request(action="play", play_loader="forge", version="1.20.1", local_profile=p["id"])
+        with patch.object(backend, "install_loader_for", side_effect=backend.UserError("No disponible")), \
+             patch.object(backend.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(backend.UserError, "No disponible"):
+                backend.dispatch(req)
+            popen.assert_not_called()
+        self.assertEqual(backend.CONFIG.read_bytes(), saved)
+        self.assertEqual(backend.find_profile(p["id"])["version"], p["version"])
+
     def test_skin_support_installs_verified_mod_and_prioritizes_local_skin(self):
         version = self.make_loader_metadata("neoforge")
         p = self.make_profile(skin=True)
@@ -505,6 +561,8 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(cfg["loadlist"][0]["model"], "slim")
         self.assertTrue((root / "SkyLauncher/skins/Alex.png").is_file())
         self.assertEqual(cfg["loadlist"][1]["type"], "MojangAPI")
+        self.assertTrue(backend.local_skin_loaded(p))
+        self.assertFalse(backend.local_skin_loaded({**p, "variant": "classic"}))
 
     def test_mod_hash_mismatch_is_not_installed(self):
         version = self.make_loader_metadata()
@@ -557,7 +615,8 @@ class BackendTests(unittest.TestCase):
         with patch.object(backend, "fetch_json", return_value=data), \
              patch.object(backend, "texture_skin", return_value=path), patch.object(backend, "emit") as emit:
             backend.choose_catalog_skin({"id": skin_id})
-            emit.assert_any_call("skin", path=str(path), variant="slim")
+            emit.assert_any_call("skin", path=str(path), variant="slim", catalog_id=skin_id,
+                                 name="Skin " + skin_id[:8])
         with self.assertRaises(backend.UserError):
             backend.catalog({"after": "../private"})
         with self.assertRaises(backend.UserError):
@@ -591,6 +650,7 @@ class BackendTests(unittest.TestCase):
             backend.dispatch({**req, "action": "mod_toggle", "name": "CustomSkinLoader_test.jar"})
             profiles = [c.kwargs["profiles"] for c in emit.call_args_list if c.args[0] == "local_profiles"][-1]
             self.assertEqual(profiles[0]["skin_support_version"], "")
+            self.assertTrue(profiles[0]["skin_support_prepared"])
         with patch.object(backend, "emit"), patch.object(backend.mc.install, "install_minecraft_version") as install:
             with self.assertRaises(backend.UserError):
                 backend.dispatch({**req, "action": "play"})

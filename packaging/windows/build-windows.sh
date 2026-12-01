@@ -109,6 +109,7 @@ echo "Compilando SkyLauncher.exe (${TARGET})…"
 cargo build --release --locked --target "$TARGET" --manifest-path "$ROOT/Cargo.toml"
 cp "$ROOT/target/$TARGET/release/skylauncher.exe" "$STAGE/SkyLauncher.exe"
 cp "$ROOT/packaging/windows/LEEME-Windows.txt" "$STAGE/LEEME-Windows.txt"
+cp "$ROOT/assets/Barlow-OFL.txt" "$STAGE/Barlow-OFL.txt"
 
 ICON=""
 if command -v magick >/dev/null 2>&1; then

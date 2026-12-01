@@ -10,14 +10,16 @@ import subprocess
 import sys
 import uuid
 import zipfile
-import urllib.request
 import struct
 import zlib
 import time
 import tempfile
 import base64
-from threading import Lock
-from urllib.parse import quote, urlparse, urlencode
+from hmac import compare_digest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from queue import Empty, Queue
+from threading import Event, Lock, Thread
+from urllib.parse import parse_qs, quote, urlparse, urlencode
 
 import minecraft_launcher_lib as mc
 import requests
@@ -28,6 +30,7 @@ CONFIG = DATA / "rust-config.json"
 REDIRECT = "https://login.microsoftonline.com/common/oauth2/nativeclient"
 profile = None
 pending = None
+browser_login = None
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge", "quilt": "Quilt"}
 AGENT = "SkyLauncher/0.3.0 (Minecraft desktop launcher)"
 MAX_SKIN = 2 * 1024 * 1024
@@ -184,6 +187,12 @@ def status(text):
 
 def installation_callbacks():
     maximum = [1]
+    stages = {
+        "Download Libraries": "Descargando bibliotecas…",
+        "Download Assets": "Descargando recursos del juego…",
+        "Install java runtime": "Preparando Java para Minecraft…",
+        "Running installer": "Ejecutando el instalador del loader…",
+    }
 
     def progress(value):
         emit("progress", value=value / max(1, maximum[0]))
@@ -192,11 +201,27 @@ def installation_callbacks():
         maximum[0] = value
         progress(0)
 
-    return {"setStatus": status, "setMax": set_max, "setProgress": progress}
+    def set_status(message):
+        if message in stages:
+            status(stages[message])
+        elif message.startswith("Running processor "):
+            status("Preparando los archivos del loader…")
+        elif not message.startswith("Download ") and message != "Installation complete":
+            status(message)
+
+    return {"setStatus": set_status, "setMax": set_max, "setProgress": progress}
 
 
 def installed():
-    emit("installed", versions=[v["id"] for v in mc.utils.get_installed_versions(str(GAME))])
+    versions = [v["id"] for v in mc.utils.get_installed_versions(str(GAME))]
+    targets = {}
+    for version in versions:
+        try:
+            base, loader = base_version_and_loader(version)
+        except (UserError, ValueError, OSError, TypeError, AttributeError):
+            continue
+        targets[version] = {"base": base, "loader": loader}
+    emit("installed", versions=versions, targets=targets)
 
 
 def version_dir(version):
@@ -208,7 +233,7 @@ def version_dir(version):
     return path
 
 
-def settings(req):
+def settings(req, *, persist=True):
     defaults = {"client_id": "", "java": "", "version": "", "ram": 4, "snapshots": False,
                 "offline": False, "offline_name": "", "local_profile": ""}
     if CONFIG.exists():
@@ -228,8 +253,9 @@ def settings(req):
     value["ram"] = int(value["ram"])
     if not 1 <= value["ram"] <= 64:
         raise ValueError("RAM no válida")
-    managed_dir()
-    write_json(CONFIG, value)
+    if persist:
+        managed_dir()
+        write_json(CONFIG, value)
     return value
 
 
@@ -272,6 +298,99 @@ def microsoft_call(function, *args):
             return function(*args)
         finally:
             module.requests = original
+
+
+class MicrosoftBrowserLogin:
+    """Receive this attempt's OAuth response on an ephemeral loopback port."""
+
+    def __init__(self, client):
+        self.client = client
+        self.results = Queue(maxsize=1)
+        self.cancelled = Event()
+        attempt = self
+
+        class Callback(BaseHTTPRequestHandler):
+            def setup(self):
+                self.request.settimeout(2)
+                super().setup()
+
+            def log_message(self, *_):
+                pass  # The request URL contains a private authorization code.
+
+            def do_GET(self):
+                result = None
+                try:
+                    target = urlparse(self.path)
+                    query = parse_qs(target.query, max_num_fields=16)
+                    states = query.get("state", [])
+                    valid = (target.path == "/" and not target.netloc
+                             and self.headers.get("Host") == f"localhost:{self.server.server_port}"
+                             and len(states) == 1
+                             and compare_digest(states[0].encode(), attempt.state.encode()))
+                    codes = query.get("code", [])
+                    if valid and len(codes) == 1 and "error" not in query:
+                        result = ("code", codes[0])
+                    elif valid and len(query.get("error", [])) == 1:
+                        result = ("denied", None)
+                except ValueError:
+                    pass
+                if result is not None:
+                    attempt.results.put_nowait(result)
+                message = ("Puedes cerrar esta pestaña y volver a SkyLauncher." if result else
+                           "Esta solicitud no corresponde a un acceso activo de SkyLauncher.")
+                html = f'<!doctype html><html lang="es"><meta charset="utf-8"><title>SkyLauncher</title><h1>SkyLauncher</h1><p>{message}</p></html>'
+                body = html.encode("utf-8")
+                self.send_response(200 if result else 400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = HTTPServer(("127.0.0.1", 0), Callback)
+        self.server.timeout = 0.25
+        self.redirect = f"http://localhost:{self.server.server_port}/"
+        try:
+            self.url, self.state, self.verifier = mc.microsoft_account.get_secure_login_data(client, self.redirect)
+            Thread(target=self.listen, daemon=True).start()
+        except Exception:
+            self.server.server_close()
+            raise
+
+    def listen(self):
+        deadline = time.monotonic() + 180
+        with self.server:
+            while not self.cancelled.is_set() and self.results.empty():
+                if time.monotonic() >= deadline:
+                    self.results.put_nowait(("expired", None))
+                    break
+                self.server.handle_request()
+
+
+def cancel_browser_login():
+    global browser_login
+    if browser_login is not None:
+        browser_login.cancelled.set()
+        browser_login = None
+
+
+def finish_microsoft_login(client, redirect, code, verifier):
+    status("Conectando con Xbox y Minecraft…")
+    try:
+        value = microsoft_call(mc.microsoft_account.complete_login, client, None, redirect, code, verifier)
+    except mc.exceptions.AzureAppNotPermitted:
+        raise UserError("Minecraft no ha autorizado la aplicación de SkyLauncher. Revisa el ID de aplicación en Ajustes.") from None
+    except mc.exceptions.AccountNotOwnMinecraft:
+        raise UserError("Esta cuenta no tiene acceso a Minecraft Java Edition. Prueba con otra cuenta.") from None
+    except requests.RequestException:
+        raise UserError("No se pudo conectar con Microsoft. Comprueba tu conexión y vuelve a intentarlo.") from None
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise UserError("Microsoft o Xbox rechazó el acceso. Revisa que la cuenta tenga un perfil de Xbox o vuelve a iniciar sesión.") from None
+    set_session_state(False, cleanup_pending=True)
+    accept_online_profile(value, client)
+    remember_session(client)
+    status("Sesión iniciada.")
 
 
 def session_state():
@@ -354,6 +473,7 @@ def forget_session():
     global profile, pending, profile_client, profile_deadline, session_refresh_token
     # Must be durable before clearing memory: even a locked vault must not log back in.
     set_session_state(False, cleanup_pending=True)
+    cancel_browser_login()
     profile = pending = None
     profile_client, profile_deadline, session_refresh_token = "", 0., ""
     emit("profile", name="")
@@ -380,7 +500,7 @@ def restore_session(client):
                        "La restauración está desactivada. Desbloquea el llavero y pulsa Olvidar sesión guardada para borrar la credencial pendiente.")
         return False
     if not client:
-        session_notice("Configura el Client ID original para restaurar la sesión guardada.")
+        session_notice("El acceso con Microsoft no está habilitado en esta instalación.")
         return False
     try:
         raw = credential_backend().get_password(credential_service(), "session")
@@ -402,7 +522,7 @@ def restore_session(client):
         session_notice("No se pudo abrir el llavero. Desbloquea tu almacén de credenciales y pulsa Restaurar sesión guardada.")
         return False
     if saved["client_id"] != client:
-        session_notice("La sesión guardada corresponde a otro Client ID. Usa el original o inicia una sesión nueva.")
+        session_notice("La sesión guardada pertenece a otra aplicación. Inicia sesión de nuevo en el navegador.")
         return False
     status("Restaurando sesión Microsoft…")
     try:
@@ -425,7 +545,7 @@ def ensure_online_session(client=None):
     if isinstance(client, str):
         client = client.strip()
     if client is not None and profile_client and client != profile_client:
-        raise UserError("El Client ID ha cambiado. Usa el original o vuelve a iniciar sesión.")
+        raise UserError("La configuración de Microsoft cambió. Inicia sesión de nuevo en el navegador.")
     if time.monotonic() < profile_deadline:
         return False
     if not session_refresh_token or not profile_client:
@@ -557,12 +677,41 @@ def support_marker(p):
         return {}
 
 
+def skin_support_prepared(p):
+    game = profile_game(p)
+    marker = game / "skylauncher-skin-support.json"
+    return (marker.exists() or marker.is_symlink()
+            or (game / "CustomSkinLoader" / "CustomSkinLoader.json").exists())
+
+
+def local_skin_loaded(p):
+    root = profile_game(p) / "CustomSkinLoader"
+    skins = root / "SkyLauncher" / "skins"
+    config = root / "CustomSkinLoader.json"
+    runtime = skins / (p["name"] + ".png")
+    if any(path.is_symlink() for path in (root, skins.parent, skins, config, runtime)):
+        return False
+    try:
+        if config.stat().st_size > 1024 * 1024 or runtime.stat().st_size > MAX_SKIN:
+            return False
+        entries = json.loads(config.read_text(encoding="utf-8")).get("loadlist", [])
+        model = "slim" if p["variant"] == "slim" else "default"
+        return (any(isinstance(entry, dict) and entry.get("name") == "SkyLauncherLocal"
+                    and entry.get("model") == model for entry in entries)
+                and hashlib.sha256(runtime.read_bytes()).hexdigest() + ".png" == p["skin"])
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def emit_profiles():
     values = []
     for p in profile_store()["profiles"]:
         path = skin_path(p)
+        version = support_marker(p).get("version", "")
         values.append({**p, "skin_path": str(path) if path else "",
-                       "skin_support_version": support_marker(p).get("version", "")})
+                       "skin_support_version": version,
+                       "skin_loaded": bool(path and version == p["version"] and local_skin_loaded(p)),
+                       "skin_support_prepared": skin_support_prepared(p) if path else False})
     emit("local_profiles", profiles=values)
 
 
@@ -597,6 +746,14 @@ def draft_profile(req, legacy=False):
         # Legacy 64×32 textures only have Classic arms.
         if struct.unpack(">I", (managed_dir("skins") / skin).read_bytes()[20:24])[0] == 32:
             raise UserError("Las skins de 64×32 solo admiten Classic.")
+    if not skin:
+        p.pop("skin_name", None)
+    elif skin != p.get("skin"):
+        label = req.get("skin_name") or Path(source).stem
+        if isinstance(label, str) and label.strip() and label != Path(skin).stem:
+            p["skin_name"] = " ".join(label.split())[:80]
+        else:
+            p.pop("skin_name", None)
     p.update(name=name, version=version, skin=skin, variant=variant)
     return store, p
 
@@ -701,6 +858,18 @@ def fetch_json(url, host):
         raise UserError("El servicio devolvió una respuesta no válida.") from None
 
 
+def load_startup_catalog():
+    # Startup must not make installed profiles wait for Mojang's catalog.
+    host = "piston-meta.mojang.com"
+    try:
+        data = fetch_json(f"https://{host}/mc/game/version_manifest_v2.json", host)
+        versions = [{"id": row["id"], "type": row["type"]} for row in data["versions"]]
+    except (UserError, requests.RequestException, KeyError, TypeError):
+        emit("catalog_unavailable")
+        return
+    emit("versions", versions=versions)
+
+
 def install_quilt(loader, base, callback):
     if not loader.is_minecraft_version_supported(base):
         raise mc.exceptions.UnsupportedVersion(base)
@@ -718,6 +887,29 @@ def install_quilt(loader, base, callback):
     write_json(directory / f"{version}.json", metadata)
     mc.install.install_minecraft_version(version, GAME, callback=callback)
     return version
+
+
+def install_loader_for(base, loader_id, java_setting, callback):
+    if not isinstance(loader_id, str) or loader_id not in LOADERS:
+        raise UserError("Loader no válido. Elige Fabric, Forge, NeoForge o Quilt.")
+    name = LOADERS[loader_id]
+    status(f"Instalando {name} para Minecraft {base}…")
+    loader = mc.mod_loader.get_mod_loader(loader_id)
+    try:
+        if loader_id == "quilt":
+            return install_quilt(loader, base, callback)
+        java = loader_java(base, java_setting, callback)
+        return loader.install(base, os.path.abspath(GAME), java=java, callback=callback)
+    except mc.exceptions.UnsupportedVersion:
+        raise UserError(f"{name} no admite Minecraft {base}. Elige otra versión o loader.") from None
+    except mc.exceptions.VersionNotFound:
+        raise UserError(f"No se encontró una versión necesaria para instalar {name} con Minecraft {base}.") from None
+    except subprocess.CalledProcessError as exc:
+        raise UserError(f"El instalador de {name} para Minecraft {base} terminó con código {exc.returncode}. "
+                        "Si elegiste Java manualmente, prueba el modo automático en Ajustes → Java.") from None
+    except requests.RequestException:
+        raise UserError(f"No se pudo descargar lo necesario para instalar {name} para Minecraft {base}. "
+                        "Comprueba tu conexión y vuelve a intentarlo.") from None
 
 
 def mod_catalog_context(req):
@@ -995,7 +1187,8 @@ def choose_catalog_skin(req):
     variant = entry.get("variant")
     if variant not in ("classic", "slim"):
         raise UserError("El proveedor no especifica un modelo de skin compatible.")
-    emit("skin", path=str(path), variant=variant)
+    emit("skin", path=str(path), variant=variant, catalog_id=skin_id,
+         name=str(entry.get("name") or "Skin " + skin_id[:8])[:80])
     status("Skin seleccionada. Guárdala en tu perfil local o aplícala a tu cuenta Microsoft.")
 
 
@@ -1194,7 +1387,7 @@ def enable_local_skin(req):
 
 
 def dispatch(req):
-    global profile, pending
+    global profile, pending, browser_login
     action = req["action"]
     if action == "init":
         DATA.mkdir(parents=True, exist_ok=True)
@@ -1220,9 +1413,13 @@ def dispatch(req):
             if value.get("offline"):
                 emit_selected(p)
         list_mods(value)
-        if not value.get("offline"):
-            restore_session(value.get("client_id", ""))
-        dispatch({"action": "versions"})
+        if value.get("offline") is False:
+            restore_session(value.get("client_id") or os.environ.get("SKYLAUNCHER_MICROSOFT_CLIENT_ID", ""))
+        if req.get("defer_versions") is True:
+            status("Listo.")
+            Thread(target=load_startup_catalog, daemon=True).start()
+        else:
+            dispatch({"action": "versions"})
     elif action == "profile_save":
         p = save_profile(req)
         selected_settings(req, p)
@@ -1259,26 +1456,53 @@ def dispatch(req):
         settings(req)
         status("Ajustes guardados.")
     elif action == "login":
-        client = req["client_id"].strip()
+        client = str(req.get("client_id") or os.environ.get("SKYLAUNCHER_MICROSOFT_CLIENT_ID", "")).strip()
         if not client:
-            raise ValueError("Introduce el Client ID en Ajustes")
-        settings({"client_id": client, "offline": req.get("offline", False)})
-        set_session_state(False, cleanup_pending=True)
-        session_notice("Completa el acceso en el navegador. La sesión anterior no se restaurará automáticamente.")
-        url, state, verifier = mc.microsoft_account.get_secure_login_data(client, REDIRECT)
-        pending = (client, state, verifier)
-        emit("login_url", url=url)
+            raise UserError("El acceso con Microsoft no está habilitado en esta instalación.")
+        cancel_browser_login()
+        pending = None
+        settings({"client_id": client, "offline": False})
+        if req.get("manual") is True:
+            url, state, verifier = mc.microsoft_account.get_secure_login_data(client, REDIRECT)
+            pending = (client, state, verifier)
+            emit("login_url", url=url, automatic=False)
+        else:
+            try:
+                browser_login = MicrosoftBrowserLogin(client)
+            except OSError:
+                raise UserError("No se pudo abrir el retorno local. Revisa el firewall o usa el acceso manual.") from None
+            emit("login_url", url=browser_login.url, automatic=True)
+    elif action == "login_poll":
+        if browser_login is None:
+            emit("login_finished")
+            return
+        try:
+            outcome, code = browser_login.results.get_nowait()
+        except Empty:
+            return
+        attempt = browser_login
+        cancel_browser_login()
+        emit("login_finished")
+        if outcome == "expired":
+            raise UserError("El acceso caducó. Vuelve a abrir Microsoft y comprueba que permite regresar al launcher.")
+        if outcome == "denied":
+            raise UserError("Microsoft no completó el acceso. Puedes volver a intentarlo.")
+        finish_microsoft_login(attempt.client, attempt.redirect, code, attempt.verifier)
+    elif action == "login_cancel":
+        cancel_browser_login()
+        pending = None
+        emit("login_finished")
+        status("Acceso a Microsoft cancelado.")
     elif action == "complete_login":
         if not pending:
             raise ValueError("Inicia un nuevo acceso Microsoft")
         client, state, verifier = pending
         pending = None
-        code = mc.microsoft_account.parse_auth_code_url(req["url"].strip(), state)
-        set_session_state(False, cleanup_pending=True)
-        value = microsoft_call(mc.microsoft_account.complete_login, client, None, REDIRECT, code, verifier)
-        accept_online_profile(value, client)
-        remember_session(client)
-        status("Sesión iniciada.")
+        try:
+            code = mc.microsoft_account.parse_auth_code_url(req["url"].strip(), state)
+        except (AssertionError, ValueError, KeyError, IndexError):
+            raise UserError("La URL no corresponde a este intento. Inicia sesión de nuevo y copia la URL final completa.") from None
+        finish_microsoft_login(client, REDIRECT, code, verifier)
     elif action == "logout":
         forget_session()
         status("Sesión Microsoft cerrada en este launcher.")
@@ -1293,13 +1517,20 @@ def dispatch(req):
             remember_session(profile_client)
         status("Revisa el aviso de sesión Microsoft.")
     elif action in ("install", "play"):
-        cfg = settings(req)
+        play_loader = req.get("play_loader") if action == "play" else None
+        cfg = settings(req, persist=play_loader is None)
         version_dir(cfg["version"])
         identity = launch_identity(cfg) if action == "play" else None
         game = request_game(cfg)
+        if play_loader is not None:
+            base, _ = base_version_and_loader(cfg["version"])
+            version = install_loader_for(base, play_loader, cfg["java"], installation_callbacks())
+            cfg = settings({**cfg, "version": version})
+            installed()
+            emit("selected_version", version=version)
         if action == "play" and cfg.get("offline"):
             if not cfg.get("local_profile"):
-                p = save_profile({**req, **cfg})
+                p = save_profile({**cfg, "skin_path": ""})
                 cfg = settings({**cfg, "local_profile": p["id"]})
                 game = profile_game(p)
             else:
@@ -1312,10 +1543,7 @@ def dispatch(req):
                 game = profile_game(p)
                 # A saved choice alone is not activation. Keep integrity checks
                 # for previously prepared support (including a deleted marker).
-                prepared = ((game / "skylauncher-skin-support.json").exists()
-                            or (game / "skylauncher-skin-support.json").is_symlink()
-                            or (game / "CustomSkinLoader" / "CustomSkinLoader.json").exists())
-                if not prepared:
+                if not skin_support_prepared(p):
                     status("Skin guardada, sin soporte activado: la partida se iniciará sin la skin local.")
                 elif marker.get("version") != cfg["version"]:
                     raise UserError("Prepara la skin en Skins → Guardar y activar para esta versión, o quita la skin del perfil.")
@@ -1324,8 +1552,14 @@ def dispatch(req):
                     if hashlib.sha512(mod.read_bytes()).hexdigest() != marker.get("sha512"):
                         raise UserError("El mod de skins ha cambiado. Vuelve a activar su soporte desde Skins.")
                     prepare_local_skin(p, game)
-        mc.install.install_minecraft_version(cfg["version"], str(GAME), callback=installation_callbacks())
-        installed()
+                    emit_profiles()
+        if play_loader is None:
+            status(f"Preparando Minecraft {cfg['version']}…")
+            try:
+                mc.install.install_minecraft_version(cfg["version"], str(GAME), callback=installation_callbacks())
+            except requests.RequestException:
+                raise UserError("No se pudo descargar Minecraft. Comprueba tu conexión y vuelve a intentarlo.") from None
+            installed()
         if action == "install":
             status("Versión instalada.")
             return
@@ -1339,7 +1573,9 @@ def dispatch(req):
         game.mkdir(parents=True, exist_ok=True)
         with (DATA / "game.log").open("w", encoding="utf-8") as log:
             result = subprocess.Popen(command, cwd=game, stdout=log, stderr=subprocess.STDOUT).wait()
-        status("Minecraft cerrado." if result == 0 else f"Minecraft terminó con código {result}. Consulta game.log.")
+        if result != 0:
+            raise UserError(f"Minecraft terminó con código {result}. Consulta game.log en la carpeta de datos.")
+        status("Minecraft cerrado.")
     elif action == "mods":
         list_mods(req)
         status("Mods actualizados.")
@@ -1352,28 +1588,8 @@ def dispatch(req):
     elif action in ("fabric_install", "loader_install"):
         cfg = settings(req)
         loader_id = "fabric" if action == "fabric_install" else req.get("loader")
-        if loader_id not in LOADERS:
-            raise UserError("Loader no válido. Elige Fabric, Forge, NeoForge o Quilt.")
         base, _ = base_version_and_loader(cfg["version"])
-        status("Instalando " + LOADERS[loader_id] + " para " + base + "…")
-        loader = mc.mod_loader.get_mod_loader(loader_id)
-        callback = installation_callbacks()
-        try:
-            if loader_id == "quilt":
-                version = install_quilt(loader, base, callback)
-            else:
-                java = loader_java(base, cfg["java"], callback)
-                version = loader.install(base, os.path.abspath(GAME), java=java, callback=callback)
-        except mc.exceptions.UnsupportedVersion:
-            raise UserError(LOADERS[loader_id] + " no admite Minecraft " + base + ". Elige otra versión.") from None
-        except mc.exceptions.VersionNotFound:
-            raise UserError(f"No se encontró una versión necesaria para instalar {LOADERS[loader_id]} con Minecraft {base}.") from None
-        except subprocess.CalledProcessError as exc:
-            raise UserError(f"El instalador de {LOADERS[loader_id]} para Minecraft {base} terminó con código {exc.returncode}. "
-                            "Si elegiste Java manualmente, prueba el modo automático en Ajustes → Java.") from None
-        except requests.RequestException:
-            raise UserError(f"No se pudo descargar lo necesario para instalar {LOADERS[loader_id]} para Minecraft {base}. "
-                            "Comprueba tu conexión y vuelve a intentarlo.") from None
+        version = install_loader_for(base, loader_id, cfg["java"], installation_callbacks())
         req["version"] = version
         settings(req)
         if req.get("offline") and req.get("local_profile"):
@@ -1411,18 +1627,16 @@ def dispatch(req):
         skins = skin_request("GET", "").json().get("skins", [])
         active = next((s for s in skins if s.get("state") == "ACTIVE"), None)
         if not active:
-            raise ValueError("La cuenta no tiene una skin personalizada activa")
-        url = active["url"]
-        if not url.startswith(("https://textures.minecraft.net/", "http://textures.minecraft.net/")):
-            raise ValueError("Servidor de texturas inesperado")
-        with urllib.request.urlopen(url.replace("http://", "https://", 1), timeout=30) as response:
-            data = response.read(2 * 1024 * 1024 + 1)
-        if len(data) > 2 * 1024 * 1024:
-            raise ValueError("Textura demasiado grande")
-        path = DATA / "current-skin.png"
-        path.write_bytes(data)
-        emit("skin", path=str(path), variant=active.get("variant", "CLASSIC").lower())
-        status("Skin actual descargada.")
+            emit("microsoft_skin", path="")
+            status("No hay una skin activa en tu cuenta Microsoft.")
+        else:
+            url = re.fullmatch(r"https?://textures\.minecraft\.net/texture/([0-9a-f]{32,64})",
+                               active.get("url", ""))
+            if not url:
+                raise UserError("La cuenta devolvió una dirección de textura no válida.")
+            path = texture_skin(url[1])
+            emit("microsoft_skin", path=str(path), variant=active.get("variant", "CLASSIC").lower())
+            status("Skin activa de Microsoft actualizada.")
     else:
         raise ValueError("Acción desconocida")
 

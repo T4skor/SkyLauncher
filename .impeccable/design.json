@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-29T22:28:22.916Z",
+  "title": "Design System: SkyLauncher",
+  "extensions": {
+    "colorMeta": {
+      "night": { "role": "neutral", "displayName": "Violet canvas" },
+      "rail": { "role": "neutral", "displayName": "Navigation surface" },
+      "panel": { "role": "neutral", "displayName": "Violet panel" },
+      "panel-hi": { "role": "neutral", "displayName": "Raised violet surface" },
+      "paper": { "role": "neutral", "displayName": "Pale text" },
+      "muted": { "role": "neutral", "displayName": "Muted lavender" },
+      "lilac": { "role": "primary", "displayName": "Launch lilac" },
+      "focus": { "role": "secondary", "displayName": "Light violet" },
+      "grass": { "displayName": "Ready sage" },
+      "gold": { "displayName": "Warning gold" },
+      "redstone": { "displayName": "Redstone red" }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Launch display", "purpose": "Minecraft over the landscape; embedded Barlow with the native egui proportional fallback." },
+      "display-compact": { "displayName": "Compact launch display", "purpose": "Minecraft when viewport height is at most 640 egui points." },
+      "headline": { "displayName": "Page heading", "purpose": "Tab and major section headings." },
+      "title": { "displayName": "Section title", "purpose": "Title at the start of a ruled management section." },
+      "body": { "displayName": "Body and navigation", "purpose": "Native egui proportional text." }
+    },
+    "motion": [
+      { "name": "egui-animation-time", "value": "0.10s", "purpose": "Theme animation time used for hover interpolation on custom buttons, chips, option cards, and navigation." }
+    ],
+    "breakpoints": [
+      { "name": "compact-viewport-max-height", "value": "640px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Play button",
+      "kind": "button",
+      "refersTo": "button-launch",
+      "description": "Web swatch for the native primary action shown when the selected version is installed.",
+      "html": "<button type=\"button\" class=\"ds-play\"><svg aria-hidden=\"true\" width=\"17\" height=\"17\" viewBox=\"-1 -1 2 2\"><path fill=\"currentColor\" d=\"M-.42 -.55 .58 0 -.42 .55Z\"/></svg>Jugar</button>",
+      "css": ".ds-play{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:180px;height:44px;border:1px solid transparent;border-radius:4px;background:#c9b6ff;color:#191724;font:14px system-ui;cursor:pointer;transition:background .10s}.ds-play:hover{background:#ded0ff}.ds-play:active{background:#b096f5}.ds-play:focus-visible{outline:2px solid #cbc7f9;outline-offset:1px}.ds-play:disabled{background:#2b2740;color:#beb5ce;border-color:#45405a;cursor:default}"
+    },
+    {
+      "name": "Quiet button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Supporting action, shown as its 120 × 38-point local-profile instance.",
+      "html": "<button type=\"button\" class=\"ds-quiet\">Nuevo perfil</button>",
+      "css": ".ds-quiet{width:120px;height:38px;background:#2b2740;color:#f3effc;border:1px solid #7c7294;border-radius:4px;font:14px system-ui;cursor:pointer;transition:background .10s}.ds-quiet:hover{background:#322b48}.ds-quiet:active{background:#3d3156}.ds-quiet:focus-visible{outline:2px solid #cbc7f9;outline-offset:1px}.ds-quiet:disabled{background:#2b2740;color:#beb5ce;border-color:#45405a;cursor:default}"
+    },
+    {
+      "name": "Danger button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Destructive-action color and interaction sample; the native caller specifies the width.",
+      "html": "<button type=\"button\" class=\"ds-danger\">Eliminar perfil</button>",
+      "css": ".ds-danger{width:150px;height:38px;background:#3c2830;color:#f0a39a;border:1px solid #ab6a69;border-radius:4px;font:14px system-ui;cursor:pointer;transition:background .10s}.ds-danger:hover{background:#4f2f36}.ds-danger:active{background:#5e343b}.ds-danger:focus-visible{outline:2px solid #cbc7f9;outline-offset:1px}.ds-danger:disabled{background:#2b2740;color:#beb5ce;border-color:#45405a;cursor:default}"
+    },
+    {
+      "name": "Player name field",
+      "kind": "input",
+      "refersTo": "text-field",
+      "description": "Player-name field skin and inset. The native Nombre de jugador and URL final de Microsoft labels are associated with their respective TextEdit controls.",
+      "html": "<label class=\"ds-player-label\">Nombre de jugador<input class=\"ds-player-field\" type=\"text\" placeholder=\"Por ejemplo: Steve\" maxlength=\"16\"></label>",
+      "css": ".ds-player-label{display:inline-grid;gap:8px;color:#beb5ce;font:13px system-ui}.ds-player-field{width:250px;max-width:100%;padding:8px 10px;background:#1e1b2c;color:#f3effc;border:1px solid #7c7294;border-radius:4px;font:15px system-ui}.ds-player-field::placeholder{color:#beb5ce}.ds-player-field:hover{border-color:#cbc7f9}.ds-player-field:focus-visible{outline:2px solid #cbc7f9;outline-offset:-2px}"
+    },
+    {
+      "name": "Selected top tab",
+      "kind": "nav",
+      "refersTo": "nav-item-selected",
+      "description": "Text tab with a lilac underline and an accessible name.",
+      "html": "<nav class=\"ds-tabs\" aria-label=\"SkyLauncher\"><button type=\"button\" aria-current=\"page\" title=\"Jugar · Ctrl+1\">Jugar</button><button type=\"button\" title=\"Versiones · Ctrl+2\">Versiones</button></nav>",
+      "css": ".ds-tabs{display:flex;gap:10px;background:#1e1b2c}.ds-tabs button{position:relative;width:94px;height:44px;border:0;background:transparent;color:#beb5ce;font:14px system-ui;cursor:pointer}.ds-tabs button:hover,.ds-tabs [aria-current]{color:#f3effc}.ds-tabs [aria-current]::after{content:'';position:absolute;inset:auto 14px 0;height:2px;background:#c9b6ff}.ds-tabs :focus-visible{outline:2px solid #cbc7f9;outline-offset:-2px}"
+    },
+    {
+      "name": "Selected filter chip",
+      "kind": "chip",
+      "refersTo": "chip-selected",
+      "description": "Selected filter with an ice border and a separate inset underline.",
+      "html": "<button type=\"button\" class=\"ds-filter\" aria-pressed=\"true\">Biblioteca</button>",
+      "css": ".ds-filter{position:relative;height:36px;padding:0 14px;background:#252239;color:#beb5ce;border:1px solid #7c7294;border-radius:4px;font:14px system-ui;cursor:pointer;transition:background .10s}.ds-filter:hover{background:#322b48;color:#f3effc}.ds-filter[aria-pressed=true]{background:#3d3156;color:#f3effc;border-color:#cbc7f9}.ds-filter[aria-pressed=true]::after{content:'';position:absolute;left:11px;right:11px;bottom:3px;height:1px;background:#cbc7f9}.ds-filter:focus-visible{outline:2px solid #cbc7f9;outline-offset:1px}"
+    },
+    {
+      "name": "Installed badge",
+      "kind": "chip",
+      "refersTo": "badge-installed",
+      "description": "Non-interactive state: text and a check identify an installed version.",
+      "html": "<span class=\"ds-installed\"><svg aria-hidden=\"true\" width=\"11\" height=\"11\" viewBox=\"-5.5 -5.5 11 11\"><path d=\"M-3.025 0 -.66 2.31 3.025 -2.475\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"/></svg>Instalada</span>",
+      "css": ".ds-installed{display:inline-flex;align-items:center;gap:4.5px;height:20px;padding:0 15px 0 7.5px;background:#293d39;color:#a9ccb0;border-radius:3px;font:12px system-ui}"
+    },
+    {
+      "name": "Selected account choice",
+      "kind": "card",
+      "refersTo": "option-card-selected",
+      "description": "Selected radio-style account card; this static specimen shows the local-profile state.",
+      "html": "<button type=\"button\" role=\"radio\" aria-checked=\"true\" class=\"ds-account\"><svg class=\"ds-account-icon\" aria-hidden=\"true\" width=\"34\" height=\"34\" viewBox=\"-17 -17 34 34\"><circle cx=\"0\" cy=\"-4.76\" r=\"4.42\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M-8.84 9.35V4.08L-5.44 1.36 0 .34 5.44 1.36 8.84 4.08V9.35\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/></svg><span>Perfil local<small>Sin cuenta. Servidores compatibles.</small></span></button>",
+      "css": ".ds-account{position:relative;display:block;width:100%;min-height:78px;padding:13px 33px 13px 53px;background:#252239;color:#f3effc;border:1px solid #7c7294;border-radius:4px;font:15px system-ui;text-align:left;cursor:pointer;transition:background .10s}.ds-account:hover{background:#322b48}.ds-account[aria-checked=true]{background:#2b2740;border:1.5px solid #cbc7f9}.ds-account-icon{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:#beb5ce}.ds-account[aria-checked=true] .ds-account-icon{color:#cbc7f9}.ds-account small{display:block;margin-top:6px;color:#beb5ce;font-size:13px}.ds-account::after{content:'';position:absolute;top:14px;right:14px;width:12px;height:12px;border:1.5px solid #9aacc1;border-radius:50%}.ds-account[aria-checked=true]::after{border-color:#cbc7f9;background:radial-gradient(circle,#cbc7f9 0 3.5px,transparent 3.5px)}.ds-account:focus-visible{outline:2px solid #cbc7f9;outline-offset:1px}"
+    },
+    {
+      "name": "Launch dock",
+      "kind": "custom",
+      "refersTo": "launch-dock",
+      "description": "A ready launch target at the compact size. The type of account, base version and loader remain visible together.",
+      "html": "<section class=\"ds-launch\" aria-label=\"Lanzar Minecraft\"><div class=\"ds-launch-row\"><span>Cuenta<button type=\"button\">Local · Alex</button></span><label>Versión<select><option>1.21.1</option></select></label><label>Loader<select><option>Fabric</option></select></label><button type=\"button\" class=\"ds-launch-play\">Jugar</button></div><p>Listo para jugar</p></section>",
+      "css": ".ds-launch{padding:10px 20px;background:#1e1b2c;color:#beb5ce;border:1px solid #45405a;font:13px system-ui}.ds-launch-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(70px,150px);gap:10px;align-items:end}.ds-launch button,.ds-launch select{display:block;box-sizing:border-box;width:100%;min-height:38px;margin-top:5px;border:1px solid #7c7294;border-radius:4px;background:#2b2740;color:#f3effc;font:14px system-ui}.ds-launch .ds-launch-play{height:44px;background:#c9b6ff;border-color:transparent;color:#191724}.ds-launch :focus-visible{outline:2px solid #cbc7f9;outline-offset:1px}.ds-launch p{margin:12px 0 0}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Pulso",
+    "overview": "Top tabs and a fixed bottom dock anchor a landscape-led home and a skin studio with the gallery and live preview side by side.",
+    "keyCharacteristics": [
+      "Matte violet surfaces and pale text.",
+      "Lilac for primary actions and light violet for focus.",
+      "Top tabs, original voxel artwork and a persistent bottom dock."
+    ],
+    "dos": [
+      "Do keep the account, base version, loader, action, and progress together.",
+      "Do pair state color with a label, icon, rule, or filled marker."
+    ],
+    "donts": [
+      "Don't overlay fields on the landscape or reuse it behind management controls.",
+      "Don't use lilac fills for routine controls or substitute hover feedback for keyboard focus."
+    ]
+  }
+}

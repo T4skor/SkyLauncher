@@ -7,8 +7,8 @@
   La biblioteca comprueba la compatibilidad y gestiona el instalador correspondiente.
 - Perfiles locales persistentes: identificador interno, nombre de jugador, versión,
   textura copiada al almacenamiento del launcher y modelo Classic/Slim.
-- Catálogo paginado de MineSkin, con ocho vistas previas por página. La consulta
-  y selección no requieren sesión Microsoft. No hay pagos ni scraping.
+- Biblioteca personal con búsqueda por nombre de skin o de perfil. Muestra las
+  skins activadas en perfiles locales y, con sesión iniciada, la activa de Microsoft.
 - Vista previa 2D de frente y espalda basada en las partes del PNG y su capa exterior.
 - Skins locales en el juego mediante CustomSkinLoader, únicamente para el propio cliente.
   El mod se descarga al pulsar Guardar y activar; nunca al consultar el catálogo.
@@ -22,7 +22,9 @@
 1. En Jugar, la cuenta local viene elegida en instalaciones nuevas. Escribir nombre,
    elegir versión y pulsar Crear perfil.
 2. En Mods, elegir un loader en Instalar un loader. El perfil activo recuerda la versión resultante. Cuando ya hay uno activo, el bloque muestra el loader detectado y Cambiar loader.
-3. En Skins, importar PNG en Mi skin o abrir Explorar skins y cargar el catálogo.
+3. En **Skins → Mis skins**, busca una skin activa o pulsa **Importar PNG**.
+   Un PNG importado solo entra en la biblioteca al activarlo en un perfil o
+   aplicarlo a tu cuenta. La vista previa y las opciones de aplicación están al lado.
 4. Elegir skin y modelo; Solo guardar conserva una copia en el perfil aunque se borre
    el original y no bloquea Jugar.
 5. Guardar y activar guarda el perfil, consulta Modrinth, descarga el mod compatible,
@@ -73,21 +75,17 @@ No se guardan tokens Microsoft en perfiles ni se envían al frontend.
 
 ## Integraciones y privacidad
 
-**MineSkin**
+**Biblioteca personal**
 
-- API de lectura: `https://api.mineskin.org/v2/skins?size=8`.
-- Paginación por cursor `after`; detalle en `/v2/skins/<uuid>`.
-- Texturas únicamente desde `https://textures.minecraft.net/texture/<hash>`.
-- La selección consulta el modelo real del proveedor; las vistas rápidas del catálogo
-  utilizan brazos Classic hasta seleccionar el resultado.
-- No se publican perfiles locales, nombres o skins del usuario en MineSkin.
-- El catálogo es contenido público de terceros, no curado por SkyLauncher. Los derechos
-  siguen siendo de sus autores. La disponibilidad pública no otorga una licencia comercial.
-- La API puede limitar consultas, cambiar sus condiciones o dejar de responder.
+- La búsqueda sobre perfiles locales no utiliza servicios externos.
+- Con una sesión Microsoft activa, el launcher consulta el perfil de Minecraft
+  y carga su textura desde `textures.minecraft.net`.
+- La galería no consulta MineSkin. MineSkin se usa al publicar voluntariamente
+  una textura para un servidor con SkinsRestorer.
 
 **SkinsRestorer (publicación para servidores)**
 
-- En **Skins → Mi skin → Usar en un servidor con SkinsRestorer**, el botón
+- En **Skins → Publicar para servidores**, el botón
   **Publicar para SkinsRestorer** sube el PNG elegido a
   `https://api.mineskin.org/generate/upload`, sin cuenta ni API key.
 - La subida es anónima, pero la URL de textura es **pública** y se sirve desde

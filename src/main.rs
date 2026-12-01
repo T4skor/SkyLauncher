@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct Launcher {
@@ -27,6 +27,7 @@ struct Launcher {
     version: String,
     snapshots: bool,
     versions: Vec<(String, String)>,
+    catalog_unavailable: bool,
     installed: Vec<String>,
     search: String,
     installed_only: bool,
@@ -38,6 +39,8 @@ struct Launcher {
     offline: bool,
     offline_name: String,
     login_url: String,
+    login_poll_at: Option<Instant>,
+    login_manual: bool,
     response_url: String,
     skin_path: String,
     slim: bool,
@@ -51,10 +54,12 @@ struct Launcher {
     local_profile: String,
     profile_delete: Option<String>,
     loader: usize,
-    skin_catalog: Vec<CatalogSkin>,
-    catalog_after: String,
-    catalog_loaded: bool,
-    skin_store_open: bool,
+    saved_skins: Vec<SavedSkin>,
+    microsoft_skin: Option<SavedSkin>,
+    microsoft_skin_requested: bool,
+    microsoft_skin_error: Option<String>,
+    skin_search: String,
+    skin_source: Option<(String, String)>,
     skin_back: bool,
     confirmed_skin: Option<(String, bool)>,
     skin_publish_url: String,
@@ -70,6 +75,11 @@ struct Launcher {
     mod_catalog_loaded: bool,
     mod_install: Option<Value>,
     loader_setup_open: bool,
+    launch_account_open: bool,
+    launch_loader: Option<&'static str>,
+    launch_version_search: String,
+    launch_targets: std::collections::HashMap<String, (String, String)>,
+    landscape: Option<egui::TextureHandle>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -143,9 +153,13 @@ fn mod_matches(entry: &Value, query: &str, filter: ModFilter) -> bool {
         }
 }
 
-struct CatalogSkin {
+#[derive(Clone)]
+struct SavedSkin {
     id: String,
     name: String,
+    owner: String,
+    path: String,
+    slim: bool,
     texture: Option<egui::TextureHandle>,
 }
 
@@ -185,12 +199,13 @@ impl Launcher {
             busy: false,
             status: "Preparando…".into(),
             progress: 0.,
-            client: String::new(),
+            client: default_microsoft_client(),
             java: String::new(),
             ram: 4,
             version: String::new(),
             snapshots: false,
             versions: vec![],
+            catalog_unavailable: false,
             installed: vec![],
             search: String::new(),
             installed_only: false,
@@ -202,6 +217,8 @@ impl Launcher {
             offline: true,
             offline_name: String::new(),
             login_url: String::new(),
+            login_poll_at: None,
+            login_manual: false,
             response_url: String::new(),
             skin_path: String::new(),
             slim: false,
@@ -215,10 +232,12 @@ impl Launcher {
             local_profile: String::new(),
             profile_delete: None,
             loader: 0,
-            skin_catalog: vec![],
-            catalog_after: String::new(),
-            catalog_loaded: false,
-            skin_store_open: false,
+            saved_skins: vec![],
+            microsoft_skin: None,
+            microsoft_skin_requested: false,
+            microsoft_skin_error: None,
+            skin_search: String::new(),
+            skin_source: None,
             skin_back: false,
             confirmed_skin: None,
             skin_publish_url: String::new(),
@@ -234,8 +253,13 @@ impl Launcher {
             mod_catalog_loaded: false,
             mod_install: None,
             loader_setup_open: false,
+            launch_account_open: false,
+            launch_loader: None,
+            launch_version_search: String::new(),
+            launch_targets: Default::default(),
+            landscape: theme::load_landscape(&cc.egui_ctx),
         };
-        app.send(json!({"action":"init"}));
+        app.send(json!({"action":"init","defer_versions":true}));
         app
     }
 
@@ -259,13 +283,16 @@ impl Launcher {
                     self.mod_catalog.clear();
                 }
                 self.busy = true;
-                self.last_error = false;
-                self.progress = 0.;
-                self.status = "Procesando…".into();
+                if self.pending_action != "login_poll" {
+                    self.last_error = false;
+                    self.progress = 0.;
+                    self.status = "Procesando…".into();
+                }
             }
             Err(_) => {
                 self.status = "No se puede comunicar con el motor. Reinicia el launcher.".into();
                 self.last_error = true;
+                self.login_poll_at = None;
             }
         }
     }
@@ -274,11 +301,38 @@ impl Launcher {
         self.send(
             json!({"action":action,"client_id":self.client,"java":self.java,
             "ram":self.ram,"version":self.version,"snapshots":self.snapshots,
-             "offline":self.offline,"offline_name":self.offline_name,
-             "local_profile":self.local_profile,"skin_path":self.skin_path,
-             "loader":LOADERS[self.loader].0,
+              "offline":self.offline,"offline_name":self.offline_name,
+              "local_profile":self.local_profile,"skin_path":self.skin_path,
+              "skin_name":self.skin_source.as_ref().map(|(_, name)| name),
+              "loader":LOADERS[self.loader].0,
+              "play_loader":self.launch_loader.filter(|_| action == "play"),
              "variant":if self.slim {"slim"} else {"classic"}}),
         );
+    }
+
+    fn clear_browser_login(&mut self) {
+        self.login_url.clear();
+        self.response_url.clear();
+        self.login_poll_at = None;
+        self.login_manual = false;
+    }
+
+    fn open_microsoft_login(&mut self, manual: bool) {
+        self.clear_browser_login();
+        self.send(json!({"action":"login", "client_id":self.client, "manual":manual}));
+    }
+
+    fn poll_browser_login(&mut self, ctx: &egui::Context) {
+        let Some(next) = self.login_poll_at else {
+            return;
+        };
+        let now = Instant::now();
+        let interval = Duration::from_millis(500);
+        if next <= now && !self.busy {
+            self.login_poll_at = Some(now + interval);
+            self.send(json!({"action":"login_poll"}));
+        }
+        ctx.request_repaint_after(next.saturating_duration_since(now).max(interval));
     }
 
     /// A published URL belongs to the previous PNG, so never offer it for a new one.
@@ -289,6 +343,7 @@ impl Launcher {
 
     fn preview(&mut self, ctx: &egui::Context) {
         self.clear_skin_publish();
+        self.skin_source = None;
         match load_skin_texture(ctx, &self.skin_path, "skin") {
             Some(texture) => {
                 if texture.size()[1] == 32 {
@@ -318,6 +373,38 @@ impl Launcher {
                 }
                 "local_profiles" => {
                     self.local_profiles = v["profiles"].as_array().cloned().unwrap_or_default();
+                    self.saved_skins = self
+                        .local_profiles
+                        .iter()
+                        .filter_map(|profile| {
+                            if profile["skin_loaded"].as_bool() != Some(true) {
+                                return None;
+                            }
+                            let path = profile["skin_path"]
+                                .as_str()
+                                .filter(|path| !path.is_empty())?;
+                            let id = profile["id"].as_str()?;
+                            let owner = profile["name"].as_str()?;
+                            let name = profile["skin_name"]
+                                .as_str()
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or(owner);
+                            let texture = self
+                                .saved_skins
+                                .iter()
+                                .find(|skin| skin.path == path)
+                                .and_then(|skin| skin.texture.clone())
+                                .or_else(|| load_skin_texture(ctx, path, id));
+                            Some(SavedSkin {
+                                id: id.into(),
+                                name: name.into(),
+                                owner: owner.into(),
+                                path: path.into(),
+                                slim: profile["variant"].as_str() == Some("slim"),
+                                texture,
+                            })
+                        })
+                        .collect();
                 }
                 "local_profile_selected" => {
                     let p = &v["value"];
@@ -325,6 +412,7 @@ impl Launcher {
                     self.offline_name = p["name"].as_str().unwrap_or_default().into();
                     if let Some(version) = p["version"].as_str() {
                         self.version = version.into();
+                        self.launch_loader = None;
                     }
                     self.offline = true;
                     self.skin_path = p["skin_path"].as_str().unwrap_or_default().into();
@@ -333,38 +421,58 @@ impl Launcher {
                     self.clear_skin_publish();
                     if self.skin_path.is_empty() {
                         self.texture = None;
+                        self.skin_source = None;
                     } else {
                         self.preview(ctx);
+                        let name = p["skin_name"]
+                            .as_str()
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(&self.offline_name);
+                        self.skin_source = Some((self.local_profile.clone(), name.to_owned()));
                     }
                 }
-                "skin_catalog" => {
-                    self.catalog_loaded = true;
-                    self.catalog_after = text("after");
-                    self.skin_catalog = v["skins"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|p| {
-                            let id = p["id"].as_str().unwrap_or_default().to_owned();
-                            let texture = p["path"]
-                                .as_str()
-                                .and_then(|path| load_skin_texture(ctx, path, &id));
-                            CatalogSkin {
-                                id,
-                                name: p["name"].as_str().unwrap_or("Skin").into(),
-                                texture,
-                            }
-                        })
-                        .collect();
+                "microsoft_skin" => {
+                    let path = text("path");
+                    let showing_current = self
+                        .skin_source
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == "microsoft")
+                        && self.confirmed_skin.as_ref().is_some_and(|(path, slim)| {
+                            path == &self.skin_path && *slim == self.slim
+                        });
+                    self.microsoft_skin = (!path.is_empty()).then(|| SavedSkin {
+                        id: "microsoft".into(),
+                        name: format!("Skin de {}", self.account),
+                        owner: "Microsoft".into(),
+                        texture: load_skin_texture(ctx, &path, "microsoft_skin"),
+                        path,
+                        slim: v["variant"].as_str() == Some("slim"),
+                    });
+                    if !self.offline && (showing_current || self.skin_path.is_empty()) {
+                        if let Some(skin) = self.microsoft_skin.clone() {
+                            self.select_saved_skin(skin);
+                        } else if showing_current {
+                            self.skin_path.clear();
+                            self.texture = None;
+                            self.skin_source = None;
+                            self.confirmed_skin = None;
+                            self.clear_skin_publish();
+                        }
+                    }
                 }
                 "done" => {
                     if !self.last_error && self.pending_action == "skin_upload" {
                         self.confirmed_skin = Some((self.skin_path.clone(), self.slim));
+                        self.microsoft_skin = None;
+                        self.microsoft_skin_requested = false;
                     }
                     if !self.last_error && self.pending_action == "skin_reset" {
                         self.confirmed_skin = None;
                         self.skin_path.clear();
                         self.texture = None;
+                        self.skin_source = None;
+                        self.microsoft_skin = None;
+                        self.microsoft_skin_requested = false;
                         self.clear_skin_publish();
                     }
                     self.pending_action.clear();
@@ -380,31 +488,70 @@ impl Launcher {
                     );
                 }
                 "mods" => self.mods = v["mods"].as_array().cloned().unwrap_or_default(),
-                "selected_version" => self.version = text("version"),
+                "selected_version" => {
+                    self.version = text("version");
+                    self.launch_loader = None;
+                }
                 "status" => {
                     self.status = text("text");
                     self.last_error = false;
                 }
                 "error" => {
                     self.status = text("text");
+                    if self.pending_action == "skin_current" {
+                        self.microsoft_skin_error = Some(self.status.clone());
+                    }
                     self.last_error = true;
                     self.busy = false;
+                    if matches!(
+                        self.pending_action.as_str(),
+                        "login" | "login_poll" | "complete_login"
+                    ) {
+                        self.clear_browser_login();
+                    }
                 }
                 "progress" => self.progress = v["value"].as_f64().unwrap_or(0.) as f32,
                 "profile" => {
-                    self.confirmed_skin = None;
-                    self.account = text("name");
-                    self.login_url.clear();
-                    self.response_url.clear();
+                    let name = text("name");
+                    if self.account != name {
+                        self.microsoft_skin = None;
+                        self.microsoft_skin_requested = false;
+                        self.microsoft_skin_error = None;
+                        self.confirmed_skin = None;
+                        if self
+                            .skin_source
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == "microsoft")
+                        {
+                            self.skin_source = None;
+                            self.skin_path.clear();
+                            self.texture = None;
+                            self.clear_skin_publish();
+                        }
+                    }
+                    self.account = name;
+                    self.clear_browser_login();
+                    if !self.account.is_empty() {
+                        self.launch_account_open = false;
+                    }
                 }
                 "login_url" => {
                     self.login_url = text("url");
-                    self.status = "Completa el acceso en el navegador y pega la URL final.".into();
+                    self.login_manual = !v["automatic"].as_bool().unwrap_or(false);
+                    self.login_poll_at = (!self.login_manual).then(Instant::now);
+                    self.status = if self.login_manual {
+                        "Completa el acceso en el navegador y pega la URL final."
+                    } else {
+                        "Completa el acceso en el navegador. SkyLauncher continuará automáticamente."
+                    }.into();
                     if webbrowser::open(&self.login_url).is_err() {
-                        self.status = "Abre el enlace Microsoft que aparece abajo.".into();
+                        self.status =
+                            "No se abrió el navegador. Pulsa «Volver a abrir el navegador» en Cuenta.".into();
                     }
                 }
+                "login_finished" => self.clear_browser_login(),
                 "versions" => {
+                    self.catalog_unavailable = false;
                     self.versions = v["versions"]
                         .as_array()
                         .unwrap_or(&vec![])
@@ -422,35 +569,48 @@ impl Launcher {
                             .unwrap_or_default();
                     }
                 }
+                "catalog_unavailable" => self.catalog_unavailable = self.versions.is_empty(),
                 "installed" => {
                     self.installed = v["versions"]
                         .as_array()
                         .unwrap_or(&vec![])
                         .iter()
                         .filter_map(|x| x.as_str().map(str::to_owned))
-                        .collect()
+                        .collect();
+                    self.launch_targets = v["targets"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(version, target)| {
+                            Some((
+                                version.clone(),
+                                (
+                                    target["base"].as_str()?.to_owned(),
+                                    target["loader"].as_str()?.to_owned(),
+                                ),
+                            ))
+                        })
+                        .collect();
+                    if self.version.is_empty() {
+                        if let Some(version) = self.installed.first() {
+                            self.version = version.clone();
+                        }
+                    }
                 }
                 "settings" => {
                     let s = &v["value"];
-                    self.client = s["client_id"].as_str().unwrap_or_default().into();
+                    self.client = s["client_id"]
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())
+                        .map_or_else(default_microsoft_client, str::to_owned);
                     self.java = s["java"].as_str().unwrap_or_default().into();
                     self.version = s["version"].as_str().unwrap_or_default().into();
+                    self.launch_loader = None;
                     self.ram = (s["ram"].as_u64().unwrap_or(4) as u32).clamp(1, 64);
                     self.snapshots = s["snapshots"].as_bool().unwrap_or(false);
                     self.offline = s["offline"].as_bool().unwrap_or(false);
                     self.offline_name = s["offline_name"].as_str().unwrap_or_default().into();
                     self.local_profile = s["local_profile"].as_str().unwrap_or_default().into();
-                }
-                "skin" => {
-                    self.skin_path = text("path");
-                    self.slim = text("variant") == "slim";
-                    self.preview(ctx);
-                    if self.pending_action == "catalog_choose" {
-                        self.skin_store_open = false;
-                    }
-                    if self.pending_action == "skin_current" {
-                        self.confirmed_skin = Some((self.skin_path.clone(), self.slim));
-                    }
                 }
                 "skin_published" => {
                     self.skin_publish_url = text("url");
@@ -466,11 +626,25 @@ impl Launcher {
         if self.busy {
             Some("Espera a que termine la operación o cierra la partida en curso.")
         } else if self.version.is_empty() {
-            Some("Selecciona una versión para jugar.")
+            Some(if self.catalog_unavailable {
+                "No se pudo consultar el catálogo. Vuelve a cargarlo desde Versión."
+            } else {
+                "Selecciona una versión para jugar."
+            })
         } else if self.offline && !valid_local_name(&self.offline_name) {
-            Some("Escribe un nombre local de 3–16 letras, números o guiones bajos.")
+            Some("Elige un nombre para guardar tus mundos y jugar sin cuenta.")
         } else if !self.offline && self.account.is_empty() {
             Some("Inicia sesión con Microsoft o elige el modo local en Cuenta.")
+        } else if self.skin_support_missing()
+            && self.local_profiles.iter().any(|p| {
+                p["id"].as_str() == Some(&self.local_profile)
+                    && (p["skin_support_prepared"].as_bool() == Some(true)
+                        || p["skin_support_version"]
+                            .as_str()
+                            .is_some_and(|v| !v.is_empty()))
+            })
+        {
+            Some("Reactiva la skin para esta versión en Skins o quítala del perfil para jugar.")
         } else {
             None
         }
@@ -497,6 +671,7 @@ impl Launcher {
     }
 
     fn profile_controls(&mut self, ui: &mut egui::Ui) {
+        let first_profile = self.local_profiles.is_empty() && self.local_profile.is_empty();
         let has_profiles = !self.local_profiles.is_empty();
         let selected = self
             .local_profiles
@@ -548,8 +723,8 @@ impl Launcher {
             }
             ui.add_space(4.);
         }
-        ui.horizontal(|ui| {
-            ui.label(
+        let player_name = ui.horizontal(|ui| {
+            let label = ui.label(
                 egui::RichText::new("Nombre de jugador")
                     .size(13.)
                     .color(theme::MUTED),
@@ -566,14 +741,31 @@ impl Launcher {
                     theme::STONE,
                 );
             }
-        });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.offline_name)
-                .hint_text("Por ejemplo: Steve")
-                .desired_width(250.)
-                .margin(egui::Margin::symmetric(10, 8))
-                .char_limit(16),
-        );
+            label.id
+        }).inner;
+        let name_input = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.offline_name)
+                    .id(egui::Id::new("local_player_name"))
+                    .hint_text("Por ejemplo: Steve")
+                    .desired_width(250.)
+                    .margin(egui::Margin::symmetric(10, 8))
+                    .char_limit(16),
+            )
+            .labelled_by(player_name);
+        if name_input.lost_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && self.play_blocker().is_none()
+        {
+            if first_profile {
+                self.launch_account_open = false;
+            }
+            self.configured(if first_profile {
+                "play"
+            } else {
+                "profile_save"
+            });
+        }
         if !self.offline_name.is_empty() && !valid_local_name(&self.offline_name) {
             ui.label(
                 egui::RichText::new("Usa de 3 a 16 letras A–Z, números o guiones bajos.")
@@ -584,23 +776,38 @@ impl Launcher {
         ui.horizontal_wrapped(|ui| {
             if theme::button_icon_state(
                 ui,
-                Some(if self.local_profile.is_empty() {
+                Some(if first_profile {
+                    icons::Icon::Play
+                } else if self.local_profile.is_empty() {
                     icons::Icon::Plus
                 } else {
                     icons::Icon::Save
                 }),
-                if self.local_profile.is_empty() {
+                if first_profile {
+                    "Guardar y jugar"
+                } else if self.local_profile.is_empty() {
                     "Crear perfil"
                 } else {
                     "Guardar cambios"
                 },
-                theme::Tone::Quiet,
+                if first_profile {
+                    theme::Tone::Primary
+                } else {
+                    theme::Tone::Quiet
+                },
                 egui::vec2(168., 38.),
                 valid_local_name(&self.offline_name) && !self.version.is_empty(),
             )
             .clicked()
             {
-                self.configured("profile_save");
+                if first_profile {
+                    self.launch_account_open = false;
+                }
+                self.configured(if first_profile {
+                    "play"
+                } else {
+                    "profile_save"
+                });
             }
             if !self.local_profile.is_empty()
                 && theme::button_icon_state(
@@ -618,88 +825,362 @@ impl Launcher {
         });
     }
 
-    fn catalog_ui(&mut self, ui: &mut egui::Ui) {
-        theme::caption(ui, "Elige una skin para probarla. No se guarda ni se aplica hasta que lo confirmes en Mi skin.");
-        ui.horizontal_wrapped(|ui| {
-            if theme::button_icon_state(
-                ui,
-                Some(icons::Icon::Refresh),
-                if self.catalog_loaded {
-                    "Actualizar catálogo"
-                } else {
-                    "Cargar catálogo"
-                },
-                theme::Tone::Quiet,
-                egui::vec2(180., 38.),
-                true,
-            )
-            .clicked()
-            {
-                self.send(json!({"action":"skin_catalog"}));
-            }
-            if theme::button_icon_state(
-                ui,
-                Some(icons::Icon::Play),
-                "Página siguiente",
-                theme::Tone::Quiet,
-                egui::vec2(160., 38.),
-                !self.catalog_after.is_empty(),
-            )
-            .clicked()
-            {
-                self.send(json!({"action":"skin_catalog","after":self.catalog_after}));
-            }
-            ui.hyperlink_to("Abrir MineSkin", "https://mineskin.org/");
-            theme::help(
-                ui,
-                "Catálogo público de MineSkin, contenido de terceros sin curar por SkyLauncher y sin pagos. Consultarlo envía tu dirección IP a MineSkin y al servidor de texturas de Minecraft.",
-            );
-        });
-        ui.add_space(12.);
-        if self.skin_catalog.is_empty() {
-            theme::caption(
-                ui,
-                if self.busy && self.pending_action == "skin_catalog" {
-                    "Cargando skins de MineSkin…"
-                } else if self.catalog_loaded {
-                    "No hay skins en esta página. Actualiza para volver al inicio."
-                } else {
-                    "Carga el catálogo para ver las skins."
-                },
-            );
+    fn load_microsoft_skin(&mut self) {
+        self.microsoft_skin_requested = true;
+        self.microsoft_skin_error = None;
+        self.send(json!({"action":"skin_current"}));
+        if !self.busy {
+            self.microsoft_skin_error = Some(self.status.clone());
         }
-        let columns = if ui.available_width() >= 720. { 4 } else { 2 };
+    }
+
+    fn select_saved_skin(&mut self, skin: SavedSkin) {
+        if skin.id == "microsoft" {
+            self.confirmed_skin = Some((skin.path.clone(), skin.slim));
+        }
+        self.skin_path = skin.path;
+        self.slim = skin.slim;
+        self.texture = skin.texture;
+        self.skin_back = false;
+        self.skin_source = Some((skin.id, skin.name));
+        self.clear_skin_publish();
+    }
+
+    fn skin_search_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.skin_search)
+                    .hint_text("Buscar en mis skins")
+                    .margin(egui::Margin::symmetric(10, 8))
+                    .desired_width(200.),
+            );
+            if theme::button_sized(
+                ui,
+                "Importar PNG",
+                theme::Tone::Quiet,
+                egui::vec2(125., 38.),
+            )
+            .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Skin PNG", &["png"])
+                    .pick_file()
+                {
+                    self.skin_path = path.display().to_string();
+                    self.skin_back = false;
+                    self.preview(ui.ctx());
+                }
+            }
+        });
+    }
+
+    fn saved_skins_ui(&mut self, ui: &mut egui::Ui) {
+        let online = !self.offline && !self.account.is_empty();
+        if online {
+            if self.busy && self.pending_action == "skin_current" {
+                theme::caption(ui, "Consultando la skin activa de Microsoft…");
+            } else if let Some(error) = &self.microsoft_skin_error {
+                ui.label(egui::RichText::new(error).color(theme::REDSTONE));
+                if ui.button("Reintentar consulta").clicked() {
+                    self.load_microsoft_skin();
+                }
+            }
+        }
+        let microsoft_skin = if online {
+            self.microsoft_skin.as_ref()
+        } else {
+            None
+        };
+        let skins = self.saved_skins.iter().chain(microsoft_skin);
+        let query = self.skin_search.trim().to_lowercase();
+        let matching: Vec<_> = skins
+            .filter(|skin| {
+                skin.name.to_lowercase().contains(&query)
+                    || skin.owner.to_lowercase().contains(&query)
+            })
+            .collect();
+        if self.saved_skins.is_empty() && microsoft_skin.is_none() {
+            if !online
+                || (self.microsoft_skin_requested
+                    && !self.busy
+                    && self.microsoft_skin_error.is_none())
+            {
+                theme::caption(
+                    ui,
+                    "Aún no hay skins activas. Importa un PNG para activarlo en un perfil local o aplicarlo a tu cuenta Microsoft.",
+                );
+            }
+        } else if matching.is_empty() {
+            theme::caption(ui, "Ninguna de tus skins coincide con la búsqueda.");
+        }
+        let columns = if ui.available_width() >= 645. { 4 } else { 3 };
         let mut chosen = None;
         ui.columns(columns, |uis| {
-            for (index, skin) in self.skin_catalog.iter().enumerate() {
+            for (index, skin) in matching.into_iter().enumerate() {
                 let ui = &mut uis[index % columns];
-                theme::panel().inner_margin(12).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if let Some(texture) = &skin.texture {
-                        ui.vertical_centered(|ui| theme::skin_preview(ui, texture, false, 128.));
+                let selected = self
+                    .skin_source
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == skin.id);
+                let tile = theme::panel()
+                    .fill(if selected {
+                        theme::PANEL_HI
                     } else {
-                        ui.label("Vista previa no disponible.");
-                    }
-                    ui.add(egui::Label::new(egui::RichText::new(&skin.name).strong()).truncate())
-                        .on_hover_text(&skin.name);
-                    if theme::button(ui, "Probar skin", theme::Tone::Quiet).clicked() {
-                        chosen = Some(skin.id.clone());
-                    }
-                    ui.hyperlink_to(
-                        "Ver en MineSkin",
-                        format!("https://mineskin.org/{}", skin.id),
-                    );
+                        theme::RAIL
+                    })
+                    .stroke(egui::Stroke::new(
+                        1_f32,
+                        if selected {
+                            theme::SKY_BLUE
+                        } else {
+                            theme::RAIL
+                        },
+                    ))
+                    .inner_margin(7)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical_centered(|ui| {
+                            if let Some(texture) = &skin.texture {
+                                theme::skin_preview(ui, texture, skin.slim, 86.);
+                            } else {
+                                ui.add_space(36.);
+                                theme::icon(ui, icons::Icon::User, 19., theme::MUTED);
+                                ui.add_space(35.);
+                            }
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&skin.name).size(13.))
+                                    .truncate(),
+                            );
+                            let owner = if skin.name == skin.owner {
+                                "Perfil local"
+                            } else {
+                                &skin.owner
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(owner).size(12.).color(theme::MUTED),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                let button = ui.interact(
+                    tile.response.rect,
+                    ui.id().with(&skin.id),
+                    egui::Sense::click(),
+                );
+                button.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        ui.is_enabled(),
+                        selected,
+                        &skin.name,
+                    )
                 });
-                ui.add_space(12.);
+                reveal_control_on_focus(ui, &button);
+                if button.hovered() || button.has_focus() {
+                    ui.painter().rect_stroke(
+                        button.rect,
+                        4.,
+                        egui::Stroke::new(2_f32, theme::SKY_BLUE),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if button
+                    .on_hover_text(format!("{} · {}", skin.name, skin.owner))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    chosen = Some(skin.clone());
+                }
             }
         });
-        if let Some(id) = chosen {
-            self.send(json!({"action":"catalog_choose", "id":id}));
+        if let Some(skin) = chosen {
+            self.select_saved_skin(skin);
         }
-        theme::caption(
-            ui,
-            "Vistas rápidas con brazos Classic; al elegir se consulta el modelo real.",
-        );
+        let path_options = egui::CollapsingHeader::new("Abrir PNG desde una ruta").show(ui, |ui| {
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.skin_path)
+                        .hint_text("Ruta del archivo PNG"),
+                )
+                .changed()
+            {
+                self.texture = None;
+                self.skin_source = None;
+                self.clear_skin_publish();
+            }
+            if ui.button("Previsualizar archivo").clicked() {
+                self.skin_back = false;
+                self.preview(ui.ctx());
+            }
+        });
+        reveal_control_on_focus(ui, &path_options.header_response);
+    }
+
+    fn skin_studio(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width();
+        let height = ui.available_height().max(1.);
+        let stage_width = (width * 0.34).clamp(238., 360.);
+        let gallery_width = width - stage_width - 20.;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(gallery_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(gallery_width);
+                    theme::header(ui, "Mis skins", "");
+                    self.skin_search_ui(ui);
+                    ui.add_space(8.);
+                    egui::ScrollArea::vertical()
+                        .id_salt("skin_gallery_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.saved_skins_ui(ui);
+                            let publishing = egui::CollapsingHeader::new(
+                                "Publicar para servidores",
+                            )
+                            .show(ui, |ui| {
+                                self.skinsrestorer_ui(ui);
+                            });
+                            reveal_control_on_focus(ui, &publishing.header_response);
+                        });
+                },
+            );
+            ui.add_space(10.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(stage_width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(stage_width);
+                    self.skin_stage_ui(ui);
+                },
+            );
+        });
+    }
+
+    fn skin_stage_ui(&mut self, ui: &mut egui::Ui) {
+        let width = (ui.available_width() - 2.).max(0.);
+        theme::panel().inner_margin(0).show(ui, |ui| {
+            ui.set_width(width);
+            let height = if ui.ctx().screen_rect().height() <= 640. { 175. } else { 244. };
+            theme::skin_stage(ui, width, height, |ui| {
+                ui.add_space(6.);
+                if let Some(texture) = &self.texture {
+                    let avatar_height = height - 82.;
+                    if self.skin_back {
+                        skin_back_preview(ui, texture, self.slim, avatar_height);
+                    } else {
+                        theme::skin_preview(ui, texture, self.slim, avatar_height);
+                    }
+                } else {
+                    ui.add_space(height * 0.19);
+                    theme::icon(ui, icons::Icon::User, 46., theme::MUTED);
+                    ui.label(egui::RichText::new("Sin vista previa").strong());
+                    theme::caption(ui, "Elige una skin o importa un PNG.");
+                }
+                if self.texture.is_some() && theme::button_icon_state(
+                    ui, Some(icons::Icon::Refresh), "Girar personaje", theme::Tone::Quiet,
+                    egui::vec2(150., 38.), true,
+                ).clicked() {
+                    self.skin_back = !self.skin_back;
+                }
+            });
+            egui::ScrollArea::vertical().id_salt("skin_preview_options").auto_shrink([false, true]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(12).show(ui, |ui| {
+                let name = self.skin_source.as_ref().map(|(_, name)| name.as_str())
+                    .filter(|name| !name.is_empty()).map(str::to_owned)
+                    .or_else(|| self.texture.as_ref().map(|_| std::path::Path::new(&self.skin_path)
+                        .file_stem().unwrap_or_default().to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| "Tu personaje".into());
+                ui.add(egui::Label::new(egui::RichText::new(&name).font(theme::display(22.))).truncate())
+                    .on_hover_text(name);
+                let account = if self.offline {
+                    format!("Perfil local: {}", if self.offline_name.is_empty() { "sin nombre" } else { &self.offline_name })
+                } else if self.account.is_empty() {
+                    "Microsoft: sin sesión".into()
+                } else {
+                    format!("Cuenta Microsoft: {}", self.account)
+                };
+                ui.add(egui::Label::new(egui::RichText::new(&account).size(13.).color(theme::MUTED)).truncate()).on_hover_text(account);
+                let available = self.texture.is_some();
+                if available {
+                    let legacy = self.texture.as_ref().is_some_and(|texture| texture.size()[1] == 32);
+                    ui.horizontal(|ui| {
+                        theme::caption(ui, if self.skin_back { "Espalda" } else { "Frente" });
+                        ui.add_enabled_ui(!legacy, |ui| {
+                            egui::ComboBox::from_id_salt("studio_skin_model").selected_text(if self.slim { "Slim" } else { "Classic" })
+                                .width(80.).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.slim, false, "Classic");
+                                    ui.selectable_value(&mut self.slim, true, "Slim");
+                                });
+                        });
+                    });
+                    let confirmed = self.confirmed_skin.as_ref().is_some_and(|(path, slim)| path == &self.skin_path && *slim == self.slim);
+                    if confirmed {
+                        let active = self.local_profiles.iter().any(|p| p["id"].as_str() == Some(&self.local_profile)
+                            && p["skin_loaded"].as_bool() == Some(true)
+                            && p["skin_support_version"].as_str() == Some(&self.version));
+                        theme::caption(ui, if !self.offline { "Aplicada a tu cuenta." } else if active { "Guardada y activa en esta versión." } else { "Guardada en el perfil, sin activar." });
+                    } else {
+                        theme::caption(ui, "Vista previa · Sin aplicar");
+                    }
+                }
+                if self.offline {
+                    let valid = valid_local_name(&self.offline_name) && !self.version.is_empty();
+                    let modded = version_loader(&self.version).is_some();
+                    let apply = if modded { "Guardar y activar" } else { "Guardar en el perfil" };
+                    let apply = theme::button_state(ui, apply, theme::Tone::Primary, egui::vec2(ui.available_width(), 38.), valid && available);
+                    reveal_control_on_focus(ui, &apply);
+                    if apply.clicked() {
+                        self.configured(if modded { "local_skin_enable" } else { "profile_save" });
+                    }
+                    if !valid {
+                        theme::caption(ui, "Elige una versión y un nombre en Jugar.");
+                    } else if !modded {
+                        theme::caption(ui, "Para verla en el juego local necesitas un loader compatible.");
+                    }
+                    if available || !self.local_profile.is_empty() {
+                        let options = egui::CollapsingHeader::new("Opciones del perfil").show(ui, |ui| {
+                            if modded && theme::button_state(ui, "Solo guardar", theme::Tone::Quiet, egui::vec2(126., 38.), valid && available).clicked() {
+                                self.configured("profile_save");
+                            }
+                            if theme::button_state(ui, "Quitar skin", theme::Tone::Quiet, egui::vec2(110., 38.), valid && !self.local_profile.is_empty()).clicked() {
+                                self.skin_path.clear();
+                                self.texture = None;
+                                self.skin_source = None;
+                                self.clear_skin_publish();
+                                self.configured("profile_save");
+                            }
+                            theme::caption(ui, "La skin local solo se ve en tu cliente.");
+                        });
+                        reveal_control_on_focus(ui, &options.header_response);
+                    }
+                } else {
+                    let connected = !self.account.is_empty();
+                    let apply = theme::button_state(ui, "Aplicar a mi cuenta", theme::Tone::Primary, egui::vec2(ui.available_width(), 38.), available && connected);
+                    reveal_control_on_focus(ui, &apply);
+                    if apply.clicked() {
+                        self.send(json!({"action":"skin_upload","path":self.skin_path,"variant":if self.slim {"slim"} else {"classic"}}));
+                    }
+                    if connected {
+                        let options = egui::CollapsingHeader::new("Opciones de Microsoft").show(ui, |ui| {
+                            if ui.button("Actualizar skin de Microsoft").clicked() {
+                                self.load_microsoft_skin();
+                            }
+                            if ui.button("Restaurar predeterminada").clicked() {
+                                self.send(json!({"action":"skin_reset"}));
+                            }
+                        });
+                        reveal_control_on_focus(ui, &options.header_response);
+                    } else if ui.link("Conectar cuenta").clicked() {
+                        self.tab = 0;
+                        self.launch_account_open = true;
+                    }
+                }
+            });
+            });
+        });
     }
 
     fn skinsrestorer_ui(&mut self, ui: &mut egui::Ui) {
@@ -1013,6 +1494,15 @@ impl Launcher {
     }
 }
 
+fn reveal_control_on_focus(ui: &egui::Ui, response: &egui::Response) {
+    let clip = ui.clip_rect();
+    if response.gained_focus()
+        && (response.rect.top() < clip.top() || response.rect.bottom() > clip.bottom())
+    {
+        response.scroll_to_me(None);
+    }
+}
+
 /// Back-facing atlas view. Legacy skins reuse the right limbs, as in Minecraft.
 fn skin_back_preview(ui: &mut egui::Ui, texture: &egui::TextureHandle, slim: bool, height: f32) {
     let scale = height / 32.;
@@ -1127,10 +1617,316 @@ fn skin_named_command(name: &str) -> Option<String> {
 }
 
 impl Launcher {
+    fn launch_target(&self) -> (&str, &str) {
+        let recorded = self.launch_targets.get(&self.version);
+        let base = recorded.map_or(self.version.as_str(), |(base, _)| base);
+        let loader = self
+            .launch_loader
+            .or_else(|| recorded.map(|(_, loader)| loader.as_str()));
+        (base, loader.unwrap_or("vanilla"))
+    }
+
+    fn choose_launch_target(&mut self, base: String, loader: &str) {
+        if self.launch_target() == (base.as_str(), loader) {
+            return;
+        }
+        let installed = self.installed.iter().find(|id| {
+            self.launch_targets
+                .get(*id)
+                .is_some_and(|(game, kind)| game == &base && kind == loader)
+        });
+        self.launch_loader = if installed.is_none() {
+            LOADERS
+                .iter()
+                .find(|(id, _)| *id == loader)
+                .map(|(id, _)| *id)
+        } else {
+            None
+        };
+        self.version = installed.cloned().unwrap_or(base);
+        self.last_error = false;
+    }
+
+    fn launch_dock(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let (base, current_loader) = self.launch_target();
+        let mut base = base.to_owned();
+        let mut loader = current_loader.to_owned();
+        let mode = if self.offline {
+            let name = self.offline_name.trim();
+            format!(
+                "Local · {}",
+                if name.is_empty() { "sin nombre" } else { name }
+            )
+        } else if self.account.is_empty() {
+            "Microsoft · sin conectar".to_owned()
+        } else {
+            format!("Microsoft · {}", self.account)
+        };
+        theme::panel()
+            .fill(theme::RAIL)
+            .corner_radius(0)
+            .inner_margin(egui::Margin::symmetric(20, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let width = ui.available_width();
+                let launch_width = if compact { 150. } else { 180. };
+                let field_width = ((width - launch_width - 36.) / 3.).clamp(92., 250.);
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!self.busy, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                theme::caption(ui, "Cuenta");
+                                if theme::button_sized(
+                                    ui,
+                                    &mode,
+                                    theme::Tone::Quiet,
+                                    egui::vec2(field_width, 38.),
+                                )
+                                .clicked()
+                                {
+                                    self.launch_account_open =
+                                        self.tab != 0 || !self.launch_account_open;
+                                    self.tab = 0;
+                                }
+                            });
+                            ui.vertical(|ui| {
+                                let label = ui.label(
+                                    egui::RichText::new("Versión").size(13.).color(theme::MUTED),
+                                );
+                                let response = egui::ComboBox::from_id_salt("launch_version")
+                                    .selected_text(
+                                        egui::RichText::new(if base.is_empty() {
+                                            "Elegir versión"
+                                        } else {
+                                            &base
+                                        })
+                                        .font(theme::display(17.)),
+                                    )
+                                    .width(field_width - 14.)
+                                    .height(320.)
+                                    .wrap_mode(egui::TextWrapMode::Truncate)
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                    .icon(|ui, rect, visuals, open, _| {
+                                        let y = if open { -2.5 } else { 2.5 };
+                                        ui.painter().add(egui::Shape::line(
+                                            vec![
+                                                rect.center() + egui::vec2(-4., -y),
+                                                rect.center() + egui::vec2(0., y),
+                                                rect.center() + egui::vec2(4., -y),
+                                            ],
+                                            egui::Stroke::new(1.5_f32, visuals.text_color()),
+                                        ));
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        if self.versions.is_empty()
+                                            && ui.button("Cargar catálogo").clicked()
+                                        {
+                                            self.send(json!({"action":"versions"}));
+                                            ui.memory_mut(|memory| memory.close_popup());
+                                        }
+                                        let search = ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.launch_version_search,
+                                            )
+                                            .hint_text("Buscar versión")
+                                            .margin(egui::Margin::symmetric(8, 6))
+                                            .desired_width((field_width - 24.).max(80.)),
+                                        );
+                                        let needle =
+                                            self.launch_version_search.trim().to_ascii_lowercase();
+                                        if search.changed() {
+                                            ui.scroll_to_cursor(Some(egui::Align::Min));
+                                        }
+                                        let installed = self.installed.iter().filter(|id| {
+                                            self.launch_targets
+                                                .get(*id)
+                                                .is_none_or(|(target_base, _)| target_base == *id)
+                                        });
+                                        let available =
+                                            self.versions.iter().filter_map(|(id, kind)| {
+                                                ((!self.installed.contains(id))
+                                                    && (kind == "release" || self.snapshots))
+                                                    .then_some(id)
+                                            });
+                                        let mut found = false;
+                                        for (heading, options) in [
+                                            (
+                                                "Instaladas",
+                                                installed
+                                                    .filter(|id| {
+                                                        id.to_ascii_lowercase().contains(&needle)
+                                                    })
+                                                    .collect::<Vec<_>>(),
+                                            ),
+                                            (
+                                                "Disponibles",
+                                                available
+                                                    .filter(|id| {
+                                                        id.to_ascii_lowercase().contains(&needle)
+                                                    })
+                                                    .collect(),
+                                            ),
+                                        ] {
+                                            if options.is_empty() {
+                                                continue;
+                                            }
+                                            found = true;
+                                            theme::caption(ui, heading);
+                                            for id in options {
+                                                let option = theme::version_option(
+                                                    ui,
+                                                    id,
+                                                    base == *id,
+                                                    ui.available_width(),
+                                                );
+                                                reveal_control_on_focus(ui, &option);
+                                                if option.clicked() {
+                                                    base.clone_from(id);
+                                                    ui.memory_mut(|memory| memory.close_popup());
+                                                }
+                                            }
+                                        }
+                                        if !found && !self.versions.is_empty() {
+                                            theme::caption(ui, "No hay coincidencias.");
+                                        }
+                                    });
+                                response.response.labelled_by(label.id);
+                            });
+                            ui.vertical(|ui| {
+                                let label = ui.label(
+                                    egui::RichText::new("Loader").size(13.).color(theme::MUTED),
+                                );
+                                let name = LOADERS
+                                    .iter()
+                                    .find(|(id, _)| *id == loader)
+                                    .map_or("Sin loader", |(_, name)| *name);
+                                egui::ComboBox::from_id_salt("launch_loader")
+                                    .selected_text(name)
+                                    .width(field_width - 14.)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut loader,
+                                            "vanilla".into(),
+                                            "Sin loader",
+                                        );
+                                        for (id, name) in LOADERS {
+                                            ui.selectable_value(&mut loader, id.into(), name);
+                                        }
+                                    })
+                                    .response
+                                    .labelled_by(label.id);
+                            });
+                        });
+                    });
+                    self.choose_launch_target(base, &loader);
+                    let installed =
+                        self.launch_loader.is_none() && self.installed.contains(&self.version);
+                    let blocker = self.play_blocker();
+                    let needs_name = self.offline && !valid_local_name(&self.offline_name);
+                    let needs_login = !self.offline && self.account.is_empty();
+                    let waiting = !self.login_url.is_empty();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+                        if theme::button_icon_state(
+                            ui,
+                            if needs_login {
+                                (!compact).then_some(icons::Icon::Microsoft)
+                            } else {
+                                Some(icons::Icon::Play)
+                            },
+                            if self.busy {
+                                "En curso…"
+                            } else if needs_name {
+                                "Elegir nombre"
+                            } else if needs_login {
+                                if waiting {
+                                    "Ver acceso"
+                                } else if !self.client.trim().is_empty() {
+                                    "Abrir navegador"
+                                } else {
+                                    "Conectar cuenta"
+                                }
+                            } else if installed {
+                                "Jugar"
+                            } else {
+                                "Instalar y jugar"
+                            },
+                            theme::Tone::Primary,
+                            egui::vec2(launch_width, 44.),
+                            !self.busy && (blocker.is_none() || needs_name || needs_login),
+                        )
+                        .clicked()
+                        {
+                            if needs_name {
+                                self.tab = 0;
+                                self.launch_account_open = true;
+                                ui.memory_mut(|memory| {
+                                    memory.request_focus(egui::Id::new("local_player_name"))
+                                });
+                            } else if needs_login {
+                                self.tab = 0;
+                                self.launch_account_open = true;
+                                if !waiting && !self.client.trim().is_empty() {
+                                    self.open_microsoft_login(false);
+                                }
+                            } else {
+                                self.configured("play");
+                            }
+                        }
+                    });
+                });
+                let (detail, ready) = if self.busy
+                    || self.last_error
+                    || !self.login_url.is_empty()
+                    || self.tab != 0
+                {
+                    (self.status.as_str(), false)
+                } else if let Some(blocker) = self.play_blocker() {
+                    (blocker, false)
+                } else if self.launch_loader.is_some() {
+                    ("El loader se instalará antes de abrir Minecraft.", false)
+                } else if self.skin_support_missing() {
+                    (
+                        "Tu skin no se mostrará hasta que la actives en Skins.",
+                        false,
+                    )
+                } else if self.installed.contains(&self.version) {
+                    ("Listo para jugar", true)
+                } else {
+                    ("Minecraft se descargará antes de abrirse.", false)
+                };
+                ui.horizontal(|ui| {
+                    let color = if self.last_error {
+                        theme::REDSTONE
+                    } else {
+                        theme::MUTED
+                    };
+                    if self.busy {
+                        ui.spinner();
+                    } else if self.last_error {
+                        theme::icon(ui, icons::Icon::Warning, 14., color);
+                    } else if ready {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(8., 8.), egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 3., theme::GRASS);
+                    }
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(detail).size(13.).color(color)).wrap(),
+                    );
+                });
+                if self.busy {
+                    theme::progress(ui, self.progress);
+                }
+            });
+    }
+
     fn ui(&mut self, ctx: &egui::Context) {
+        let compact = ctx.screen_rect().height() <= 640.;
         self.drain(ctx);
 
-        if !ctx.wants_keyboard_input()
+        let editing_text = ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+        if !editing_text
             && self.delete.is_none()
             && self.mod_delete.is_none()
             && self.profile_delete.is_none()
@@ -1154,285 +1950,80 @@ impl Launcher {
             self.delete = None;
             self.mod_delete = None;
             self.profile_delete = None;
+            self.launch_account_open = false;
         }
 
         theme::background(ctx);
-        egui::SidePanel::left("navigation")
-            .exact_width(220.)
-            .resizable(false)
+        egui::TopBottomPanel::top("navigation")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PANEL)
+                    .fill(theme::RAIL)
                     .stroke(egui::Stroke::new(1_f32, theme::BORDER))
-                    .inner_margin(egui::Margin::symmetric(14, 16)),
-            )
-            .show(ctx, |ui| {
-                ui.add_space(8.);
-                theme::brand(ui);
-                ui.add_space(20.);
-                for (index, name) in ["Jugar", "Versiones", "Skins", "Mods", "Ajustes"]
-                    .iter()
-                    .enumerate()
-                {
-                    if theme::nav(ui, index, self.tab == index, name) {
-                        self.tab = index;
-                    }
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(10.);
-                    theme::panel()
-                        .inner_margin(12)
-                        .corner_radius(4)
-                        .show(ui, |ui| {
-                            ui.set_min_width(154.);
-                            let name = if self.offline {
-                                self.offline_name.trim()
-                            } else {
-                                &self.account
-                            };
-                            ui.horizontal(|ui| {
-                                theme::icon(
-                                    ui,
-                                    if self.offline {
-                                        icons::Icon::User
-                                    } else {
-                                        icons::Icon::Microsoft
-                                    },
-                                    16.,
-                                    if self.offline {
-                                        theme::MUTED
-                                    } else {
-                                        theme::SKY_BLUE
-                                    },
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(if name.is_empty() {
-                                            "Sin jugador"
-                                        } else {
-                                            name
-                                        })
-                                        .font(theme::display(14.))
-                                        .color(theme::TEXT),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(name);
-                            });
-                            ui.label(
-                                egui::RichText::new(if self.offline {
-                                    "Identidad local"
-                                } else if self.account.is_empty() {
-                                    "Sin sesión Microsoft"
-                                } else {
-                                    "Microsoft conectado"
-                                })
-                                .size(11.)
-                                .color(theme::MUTED),
-                            );
-                        });
-                });
-            });
-        egui::TopBottomPanel::bottom("status")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(egui::Stroke::new(1_f32, theme::BORDER))
-                    .inner_margin(egui::Margin::symmetric(22, 10)),
+                    .inner_margin(egui::Margin::symmetric(20, 4)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let color = if self.busy {
-                        theme::GOLD
-                    } else if self.last_error {
-                        theme::REDSTONE
-                    } else {
-                        theme::GRASS
-                    };
-                    theme::icon(
-                        ui,
-                        if self.busy {
-                            icons::Icon::Refresh
-                        } else if self.last_error {
-                            icons::Icon::Warning
-                        } else {
-                            icons::Icon::Check
-                        },
-                        14.,
-                        color,
-                    );
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&self.status).size(13.).color(
-                            if self.last_error {
-                                theme::REDSTONE.lerp_to_gamma(theme::TEXT, 0.6)
-                            } else {
-                                theme::MUTED
-                            },
-                        ))
-                        .wrap(),
-                    );
-                    if self.busy {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spinner();
-                        });
-                    }
-                });
-                if self.busy {
-                    ui.add_space(6.);
-                    theme::progress(ui, self.progress);
-                }
-            });
-        if self.tab == 0 {
-            egui::TopBottomPanel::bottom("launch_controls")
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::PANEL)
-                        .inner_margin(egui::Margin::symmetric(26, 16)),
-                )
-                .show(ctx, |ui| {
-                    let blocker = self.play_blocker();
-                    let installed = self.installed.contains(&self.version);
-                    ui.horizontal(|ui| {
-                        let button_width = 190.;
-                        let details_width = (ui.available_width() - button_width - 16.).max(100.);
-                        ui.allocate_ui_with_layout(
-                            egui::Vec2::new(details_width, 48.),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui.set_min_width(details_width);
-                                let version = if self.version.is_empty() {
-                                    "Sin versión seleccionada".to_owned()
-                                } else {
-                                    version_label(&self.version)
-                                };
-                                let mode = if self.offline {
-                                    format!(
-                                        "Local · {}",
-                                        if self.offline_name.trim().is_empty() {
-                                            "sin nombre"
-                                        } else {
-                                            self.offline_name.trim()
-                                        }
-                                    )
-                                } else if self.account.is_empty() {
-                                    "Microsoft · sin conectar".to_owned()
-                                } else {
-                                    format!("Microsoft · {}", self.account)
-                                };
-                                let summary =
-                                    format!("{version}  ·  {mode}  ·  {} GB de RAM", self.ram);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&summary).strong().size(14.),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&summary);
-                                theme::caption(
-                                    ui,
-                                    blocker.unwrap_or(if self.skin_support_missing() {
-                                        "Puedes jugar; tu skin guardada no se mostrará sin activarla en Skins."
-                                    } else if installed {
-                                        "Versión instalada. Lista para iniciar."
-                                    } else {
-                                        "Se descargará la versión antes de iniciar."
-                                    }),
-                                );
-                            },
-                        );
-                        if theme::button_icon_state(
-                            ui,
-                            Some(icons::Icon::Play),
-                            if self.busy {
-                                "En curso…"
-                            } else if installed {
-                                "Jugar"
-                            } else {
-                                "Instalar y jugar"
-                            },
-                            theme::Tone::Primary,
-                            egui::Vec2::new(button_width, 48.),
-                            blocker.is_none(),
-                        )
-                        .clicked()
-                        {
-                            self.configured("play");
+                    theme::brand(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::nav(ui, 4, self.tab == 4, "Ajustes") {
+                            self.tab = 4;
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add_space(((ui.available_width() - 406.) * 0.5 - 36.).max(0.));
+                            for (index, name) in
+                                [(0, "Jugar"), (1, "Versiones"), (3, "Mods"), (2, "Skins")]
+                            {
+                                if theme::nav(ui, index, self.tab == index, name) {
+                                    self.tab = index;
+                                }
+                            }
+                        });
                     });
                 });
-        }
+            });
+        egui::TopBottomPanel::bottom("launch_dock")
+            .frame(egui::Frame::new().fill(theme::RAIL))
+            .show(ctx, |ui| self.launch_dock(ui, compact));
+        let central_margin = if self.tab == 0 {
+            egui::Margin::ZERO
+        } else {
+            egui::Margin::symmetric(24, 16)
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 26,
-                right: 26,
-                top: 20,
-                bottom: 14,
-            }))
+            .frame(egui::Frame::new().inner_margin(central_margin))
             .show(ctx, |ui| {
+                if self.tab == 2 {
+                    ui.add_enabled_ui(!self.busy, |ui| self.skin_studio(ui));
+                    return;
+                }
+                if self.tab == 0 {
+                    theme::launch_banner(ui, self.landscape.as_ref(), ui.available_height(), compact);
+                    if !self.launch_account_open {
+                        return;
+                    }
+                }
                 egui::ScrollArea::vertical()
                     .id_salt(("page_scroll", self.tab))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let busy = self.busy;
                         ui.add_enabled_ui(!busy, |ui| match self.tab {
-                            0 => {
-                                theme::hero(ui);
-                                theme::block(
-                                    ui,
-                                    theme::GRASS,
-                                    "Versión",
-                                    "Minecraft oficial o una versión con Fabric, Forge, NeoForge o Quilt. Gestiona instalaciones y snapshots en Versiones. La primera descarga necesita Internet y puede ocupar varios GB.",
-                                    |ui| {
-                                        let selected_version = if self.version.is_empty() {
-                                            "Elige una versión".to_owned()
-                                        } else {
-                                            version_label(&self.version)
-                                        };
-                                        ui.horizontal_wrapped(|ui| {
-                                            egui::ComboBox::from_id_salt("version")
-                                                .width(ui.available_width().min(320.))
-                                                .selected_text(selected_version)
-                                                .show_ui(ui, |ui| {
-                                                    for (id, kind) in &self.versions {
-                                                        if kind == "release" || self.snapshots || self.installed.contains(id) {
-                                                            ui.selectable_value(
-                                                                &mut self.version,
-                                                                id.clone(),
-                                                                id,
-                                                            );
-                                                        }
-                                                    }
-                                                    for id in &self.installed {
-                                                        if !self
-                                                            .versions
-                                                            .iter()
-                                                            .any(|v| &v.0 == id)
-                                                        {
-                                                            ui.selectable_value(
-                                                                &mut self.version,
-                                                                id.clone(),
-                                                                id,
-                                                            );
-                                                        }
-                                                    }
-                                                });
-                                            if self.installed.contains(&self.version) {
-                                                theme::badge_icon(ui, icons::Icon::Check, "Instalada", theme::GRASS);
-                                            }
-                                            if self.snapshots {
-                                                theme::badge_icon(ui, icons::Icon::Star, "Snapshots", theme::GOLD);
-                                            }
-                                        });
-                                    },
-                                );
-                                ui.add_space(12.);
-                                theme::block(
-                                    ui,
-                                    theme::SKY_BLUE,
-                                    "Cuenta",
-                                    "Elige cómo jugar; puedes cambiar cuando quieras. Microsoft permite servidores oficiales, skins de cuenta y logros. El perfil local no necesita cuenta ni configuración.",
-                                    |ui| {
-                                        ui.columns(2, |columns| {
+                             0 => {
+                                 let mut open = self.launch_account_open;
+                                 egui::Window::new("Cuenta")
+                                     .open(&mut open)
+                                     .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                                     .default_width(500.)
+                                     .max_height(if compact { 420. } else { 590. })
+                                     .collapsible(false)
+                                     .resizable(false)
+                                     .scroll(true)
+                                     .show(ctx, |ui| {
+                                         ui.set_min_width(480.);
+                                         let busy = self.busy;
+                                         ui.add_enabled_ui(!busy, |ui| {
+                                         if self.login_url.is_empty() {
+                                         ui.columns(2, |columns| {
                                             if theme::option_card(
                                                 &mut columns[0],
                                                 icons::Icon::Microsoft,
@@ -1445,6 +2036,7 @@ impl Launcher {
                                                  self.confirmed_skin = None;
                                                  self.skin_path.clear();
                                                  self.texture = None;
+                                                 self.skin_source = None;
                                                 if self.account.is_empty() {
                                                     if self.client.trim().is_empty() {
                                                         self.send(json!({"action":"mods"}));
@@ -1469,11 +2061,13 @@ impl Launcher {
                                                 } else {
                                                     self.skin_path.clear();
                                                     self.texture = None;
+                                                    self.skin_source = None;
                                                     self.send(json!({"action":"mods"}));
                                                 }
                                             }
                                         });
-                                        ui.add_space(10.);
+                                         }
+                                         ui.add_space(10.);
                                         if self.offline {
                                             self.profile_controls(ui);
                                             ui.horizontal_wrapped(|ui| {
@@ -1482,35 +2076,25 @@ impl Launcher {
                                                 }
                                                 theme::help(ui, "El nombre es tu identidad en el juego; no es una cuenta. La skin se elige en la pestaña Skins.");
                                             });
-                                        } else if self.account.is_empty() {
-                                            if self.client.trim().is_empty() {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    if theme::button_icon_state(
-                                                        ui,
-                                                        Some(icons::Icon::Sliders),
-                                                        "Abrir ajustes avanzados",
-                                                        theme::Tone::Quiet,
-                                                        egui::Vec2::new(220., 38.),
-                                                        true,
-                                                    ).clicked() {
-                                                        self.tab = 4;
-                                                    }
-                                                    theme::help(ui, "Microsoft necesita un Client ID de tu aplicación de Azure, en Ajustes → avanzado. El modo local no requiere configuración.");
-                                                });
+                                         } else if self.account.is_empty() && self.login_url.is_empty() {
+                                            let available = !self.client.trim().is_empty();
+                                            theme::caption(ui, if available {
+                                                "Inicia sesión con Microsoft en el navegador. SkyLauncher continuará automáticamente."
                                             } else {
-                                                if theme::button_icon_state(
-                                                    ui,
-                                                    Some(icons::Icon::Key),
-                                                    "Iniciar sesión en el navegador",
-                                                    theme::Tone::Quiet,
-                                                    egui::Vec2::new(250., 38.),
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    self.send(json!({"action":"login", "client_id":self.client}));
-                                                }
-                                                if self.session_can_restore && theme::button_icon_state(
+                                                "El acceso con Microsoft no está habilitado en esta instalación. Puedes jugar con un perfil local."
+                                            });
+                                            if theme::button_icon_state(
+                                                ui,
+                                                Some(icons::Icon::Microsoft),
+                                                "Abrir navegador",
+                                                theme::Tone::Primary,
+                                                egui::vec2(220., 38.),
+                                                available,
+                                            ).clicked() {
+                                                self.open_microsoft_login(false);
+                                            }
+                                            ui.horizontal_wrapped(|ui| {
+                                                if available && self.session_can_restore && theme::button_icon_state(
                                                     ui, Some(icons::Icon::Refresh), "Restaurar sesión guardada", theme::Tone::Quiet, egui::vec2(250., 38.), true,
                                                 ).clicked() {
                                                     self.send(json!({"action":"session_restore","client_id":self.client}));
@@ -1520,10 +2104,10 @@ impl Launcher {
                                                 ).clicked() {
                                                     self.send(json!({"action":"logout"}));
                                                 }
-                                            }
-                                        } else {
-                                            ui.horizontal_wrapped(|ui| {
-                                                theme::badge_icon(ui, icons::Icon::Check, "Sesión activa", theme::GRASS);
+                                            });
+                                         } else if !self.account.is_empty() {
+                                             ui.horizontal_wrapped(|ui| {
+                                                 theme::badge_icon(ui, icons::Icon::Check, "Sesión activa", theme::GRASS);
                                                 if theme::button_icon_state(
                                                     ui,
                                                     Some(icons::Icon::Close),
@@ -1543,29 +2127,43 @@ impl Launcher {
                                                 }
                                             });
                                         }
-                                        if !self.offline && !self.session_notice.is_empty() {
-                                            theme::caption(ui, &self.session_notice);
-                                        }
-                                        if !self.login_url.is_empty() {
-                                            ui.add_space(8.);
-                                            ui.horizontal(|ui| {
+                                         if !self.offline && (!self.client.trim().is_empty() || self.session_can_forget) && !self.session_notice.is_empty() {
+                                             theme::caption(ui, &self.session_notice);
+                                         }
+                                         if !self.offline && self.account.is_empty() && !self.client.trim().is_empty() && !self.login_manual {
+                                             egui::CollapsingHeader::new("Problemas con el navegador")
+                                                 .show(ui, |ui| {
+                                                     theme::caption(ui, "Si Microsoft no vuelve al launcher, puedes completar el acceso manualmente.");
+                                                     if ui.button("Usar retorno manual").clicked() {
+                                                         self.open_microsoft_login(true);
+                                                     }
+                                                 });
+                                         }
+                                         if !self.login_url.is_empty() {
+                                             ui.add_space(8.);
+                                             theme::caption(ui, &self.status);
+                                             ui.horizontal(|ui| {
                                                 ui.hyperlink_to(
-                                                    "Abrir la página de Microsoft",
+                                                    "Volver a abrir el navegador",
                                                     &self.login_url,
                                                 );
-                                                theme::help(
-                                                    ui,
-                                                    "Pega aquí la URL final completa, la que incluye code y state.",
-                                                );
-                                            });
+                                                if ui.button("Copiar enlace").clicked() {
+                                                    ui.ctx().copy_text(self.login_url.clone());
+                                                }
+                                                 if ui.button("Cancelar acceso").clicked() {
+                                                     self.send(json!({"action":"login_cancel"}));
+                                                 }
+                                             });
+                                             if self.login_manual {
+                                            let label = ui.label("URL final de Microsoft");
                                             ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut self.response_url,
                                                 )
                                                 .password(true)
-                                                .margin(egui::Margin::symmetric(10, 8))
-                                                .desired_width(f32::INFINITY),
-                                            );
+                                                    .margin(egui::Margin::symmetric(10, 8))
+                                                    .desired_width(f32::INFINITY),
+                                            ).labelled_by(label.id);
                                             if theme::button_icon_state(
                                                 ui,
                                                 Some(icons::Icon::Check),
@@ -1578,44 +2176,40 @@ impl Launcher {
                                             {
                                                 let url =
                                                     std::mem::take(&mut self.response_url);
-                                                self.send(json!({"action":"complete_login", "url":url}));
-                                            }
+                                                 self.send(json!({"action":"complete_login", "url":url}));
+                                             }
+                                             }
                                         }
-                                    },
-                                );
+                                         });
+                                     });
+                                  self.launch_account_open &= open && self.tab == 0;
                             }
                             1 => {
                                 theme::header(
                                     ui,
                                     "Versiones",
-                                    "Instala y elige la versión base. Los loaders se añaden en Mods.",
+                                    "Elige qué jugar y administra las instalaciones de Minecraft.",
                                 );
-                                theme::panel().inner_margin(14).show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.search)
                                                 .hint_text("Buscar versión")
                                                 .margin(egui::Margin::symmetric(10, 8))
                                                 .desired_width(230.),
                                         );
-                                        ui.checkbox(
-                                            &mut self.snapshots,
-                                            "Incluir snapshots e históricas",
-                                        );
-                                        ui.checkbox(&mut self.installed_only, "Solo instaladas");
-                                                if theme::button_icon_state(
-                                                    ui,
-                                                    Some(icons::Icon::Refresh),
-                                                    "Actualizar lista",
-                                                    theme::Tone::Quiet,
-                                                    egui::Vec2::new(150., 32.),
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    self.send(json!({"action":"versions"}));
-                                                }
-                                    });
+                                        if theme::chip(ui, !self.installed_only, "Todas") { self.installed_only = false; }
+                                        if theme::chip(ui, self.installed_only, "Instaladas") { self.installed_only = true; }
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if theme::button_icon_state(
+                                                ui, Some(icons::Icon::Refresh), "Actualizar lista",
+                                                theme::Tone::Quiet, egui::vec2(150., 38.), true,
+                                            ).clicked() {
+                                                self.send(json!({"action":"versions"}));
+                                            }
+                                        });
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.checkbox(&mut self.snapshots, "Incluir snapshots e históricas");
                                 });
                                 ui.add_space(12.);
                                 let mut versions = self.versions.clone();
@@ -1624,7 +2218,7 @@ impl Launcher {
                                         versions.push((id.clone(), "local".into()));
                                     }
                                 }
-                                let needle = self.search.to_lowercase();
+                                let needle = self.search.trim().to_lowercase();
                                 let rows: Vec<(String, String, bool)> = versions
                                     .into_iter()
                                     .filter(|(id, kind)| {
@@ -1633,14 +2227,24 @@ impl Launcher {
                                             || kind == "local"
                                             || self.installed.contains(id))
                                             && (!self.installed_only || self.installed.contains(id))
-                                            && id.to_lowercase().contains(&needle)
+                                            && (id.to_lowercase().contains(&needle) || version_label(id).to_lowercase().contains(&needle))
                                     })
                                     .map(|(id, kind)| {
                                         let installed = self.installed.contains(&id);
                                         (id, kind, installed)
                                     })
                                     .collect();
-                                theme::caption(ui, &format!("{} {} · {} en este equipo", rows.len(), if rows.len() == 1 { "versión" } else { "versiones" }, self.installed.len()));
+                                 ui.horizontal_wrapped(|ui| {
+                                     theme::caption(ui, &format!("{} {} · {} en este equipo", rows.len(), if rows.len() == 1 { "versión" } else { "versiones" }, self.installed.len()));
+                                     if !self.version.is_empty() {
+                                         theme::badge_icon(
+                                             ui,
+                                             icons::Icon::Play,
+                                             &format!("Para jugar: {}", version_label(&self.version)),
+                                             theme::SKY_BLUE,
+                                         );
+                                     }
+                                 });
                                 if rows.is_empty() {
                                     theme::panel().inner_margin(24).show(ui, |ui| {
                                         ui.vertical_centered(|ui| {
@@ -1652,293 +2256,51 @@ impl Launcher {
                                             );
                                             theme::caption(
                                                 ui,
-                                                "Prueba otra búsqueda, desmarca Solo instaladas o activa los snapshots.",
+                                            "Prueba otra búsqueda, cambia a Todas o incluye los snapshots.",
                                             );
                                         });
                                     });
                                 }
-                                        for (id, kind, installed) in rows {
-                                            theme::panel()
-                                                .inner_margin(10)
-                                                .corner_radius(4)
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        let label_width = (ui.available_width() - 260.).max(100.);
-                                                        if ui.add_sized(
-                                                            [label_width, 38.],
-                                                            egui::Button::new(
-                                                                egui::RichText::new(&id).strong(),
-                                                            ).selected(self.version == id).truncate(),
-                                                        ).on_hover_text(&id).clicked() {
-                                                            self.version = id.clone();
-                                                        }
-                                                        let (label, color) = match kind.as_str()
-                                                        {
-                                                            "release" => {
-                                                                ("Release", theme::GRASS)
-                                                            }
-                                                            "snapshot" => {
-                                                                ("Snapshot", theme::GOLD)
-                                                            }
-                                                            "local" => ("Local", theme::STONE),
-                                                            _ => ("Histórica", theme::MUTED),
-                                                        };
-                                                        theme::badge(ui, label, color);
-                                                        ui.with_layout(
-                                                            egui::Layout::right_to_left(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                if installed {
-                                                                    if theme::button_sized(
-                                                                        ui,
-                                                                        "Desinstalar",
-                                                                        theme::Tone::Danger,
-                                                                        egui::Vec2::new(
-                                                                            104., 30.,
-                                                                        ),
-                                                                    )
-                                                                    .clicked()
-                                                                    {
-                                                                        self.delete =
-                                                                            Some(id.clone());
-                                                                    }
-                                                                    theme::badge(
-                                                                        ui,
-                                                                        "Instalada",
-                                                                        theme::GRASS,
-                                                                    );
-                                                                } else if theme::button_sized(
-                                                                    ui,
-                                                                    "Instalar",
-                                                                    theme::Tone::Quiet,
-                                                                    egui::Vec2::new(90., 30.),
-                                                                )
-                                                                .clicked()
-                                                                {
-                                                                    self.version = id.clone();
-                                                                    self.configured("install");
-                                                                }
-                                                            },
-                                                        );
-                                                    });
-                                                });
-                                            ui.add_space(6.);
+                                for (id, kind, installed) in rows {
+                                    ui.separator();
+                                    ui.horizontal(|ui| {
+                                        let label_width = (ui.available_width() - 340.).max(100.);
+                                        if theme::version_option(ui, &version_label(&id), self.version == id, label_width)
+                                            .on_hover_text(&id).clicked() {
+                                            self.version = id.clone();
+                                            self.launch_loader = None;
                                         }
+                                        let (label, color) = if let Some(loader) = version_loader(&id) {
+                                            (loader, theme::SKY_BLUE)
+                                        } else { match kind.as_str() {
+                                            "release" => ("Estable", theme::STONE),
+                                            "snapshot" => ("Snapshot", theme::GOLD),
+                                            "local" => ("Local", theme::STONE),
+                                            _ => ("Histórica", theme::MUTED),
+                                        }};
+                                        ui.label(egui::RichText::new(label).size(13.).color(color));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if installed {
+                                                if theme::button_sized(
+                                                    ui, "Desinstalar", theme::Tone::Quiet, egui::vec2(114., 38.),
+                                                ).clicked() {
+                                                    self.delete = Some(id.clone());
+                                                }
+                                                theme::badge_icon(ui, icons::Icon::Check, "Instalada", theme::GRASS);
+                                            } else if theme::button_icon_state(
+                                                ui, Some(icons::Icon::Download), "Instalar", theme::Tone::Quiet, egui::vec2(114., 38.), true,
+                                            ).on_hover_text("Instala esta versión y la deja seleccionada para jugar.").clicked() {
+                                                self.version = id.clone();
+                                                self.launch_loader = None;
+                                                self.configured("install");
+                                            }
+                                        });
+                                    });
+                                }
                                 theme::caption(
                                     ui,
                                     "Desinstalar elimina solo esa versión: los mundos y las bibliotecas compartidas se conservan.",
                                 );
-                            }
-                            2 => {
-                                 theme::header(
-                                     ui,
-                                     "Skins",
-                                     "Tu personaje, con Microsoft o con un perfil local.",
-                                 );
-                                 ui.horizontal_wrapped(|ui| {
-                                     if theme::chip(ui, !self.skin_store_open, "Mi skin") {
-                                         self.skin_store_open = false;
-                                     }
-                                      if theme::chip(ui, self.skin_store_open, "Explorar skins") {
-                                         self.skin_store_open = true;
-                                     }
-                                 });
-                                 if self.offline {
-                                     theme::caption(ui, &format!("Perfil local: {} · {}", if self.offline_name.is_empty() { "sin nombre" } else { &self.offline_name }, version_label(&self.version)));
-                                 } else {
-                                      theme::caption(ui, &format!("Cuenta Microsoft: {}", if self.account.is_empty() { "sin sesión" } else { &self.account }));
-                                  }
-                                  if theme::button_sized(ui, "Cambiar perfil o cuenta", theme::Tone::Quiet, egui::Vec2::new(190., 38.)).clicked() { self.tab = 0; }
-                                 ui.add_space(8.);
-                                 if self.skin_store_open {
-                                     self.catalog_ui(ui);
-                                     return;
-                                 }
-                                theme::block(
-                                    ui,
-                                    theme::SKY_BLUE,
-                                    "Textura",
-                                    "Archivos PNG de 64×64 o 64×32 píxeles.",
-                                    |ui| {
-                                        ui.horizontal(|ui| {
-                                            if ui.add(
-                                                egui::TextEdit::singleline(&mut self.skin_path)
-                                                    .desired_width(
-                                                        (ui.available_width() - 166.).max(120.),
-                                                    )
-                                                    .hint_text("Ruta del PNG")
-                                                    .margin(egui::Margin::symmetric(10, 8)),
-                                            ).on_hover_text("Elige un archivo o pega su ruta y pulsa Previsualizar").changed() {
-                                                self.texture = None;
-                                                self.clear_skin_publish();
-                                            }
-                                            if theme::button_sized(
-                                                ui,
-                                                "Elegir PNG",
-                                                theme::Tone::Quiet,
-                                                egui::Vec2::new(120., 32.),
-                                            )
-                                            .clicked()
-                                            {
-                                                if let Some(path) = rfd::FileDialog::new()
-                                                    .add_filter("Skin PNG", &["png"])
-                                                    .pick_file()
-                                                {
-                                                    self.skin_path =
-                                                        path.display().to_string();
-                                                    self.preview(ctx);
-                                                }
-                                            }
-                                        });
-                                        ui.horizontal_wrapped(|ui| {
-                                            if theme::chip(ui, !self.slim, "Classic") {
-                                                self.slim = false;
-                                            }
-                                            if theme::chip(ui, self.slim, "Slim") {
-                                                self.slim = true;
-                                            }
-                                            if theme::button_sized(
-                                                ui,
-                                                "Previsualizar",
-                                                theme::Tone::Quiet,
-                                                egui::Vec2::new(130., 32.),
-                                            )
-                                            .clicked()
-                                            {
-                                                self.preview(ctx);
-                                            }
-                                            if theme::button_state(
-                                                ui,
-                                                "Ver skin actual",
-                                                theme::Tone::Quiet,
-                                                egui::Vec2::new(130., 32.),
-                                                !self.offline && !self.account.is_empty(),
-                                            )
-                                            .clicked()
-                                            {
-                                                self.send(json!({"action":"skin_current"}));
-                                            }
-                                        });
-                                    },
-                                );
-                                ui.add_space(12.);
-                                match &self.texture {
-                                    Some(texture) => {
-                                        theme::panel().inner_margin(16).show(ui, |ui| {
-                                            ui.horizontal_wrapped(|ui| {
-                                                if self.skin_back {
-                                                    skin_back_preview(ui, texture, self.slim, 160.);
-                                                } else {
-                                                    theme::skin_preview(ui, texture, self.slim, 160.);
-                                                }
-                                                ui.vertical(|ui| {
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        if theme::chip(ui, !self.skin_back, "Frente") { self.skin_back = false; }
-                                                        if theme::chip(ui, self.skin_back, "Espalda") { self.skin_back = true; }
-                                                    });
-                                                    ui.label(
-                                                        egui::RichText::new(if self.slim {
-                                                            "Modelo Slim"
-                                                        } else {
-                                                            "Modelo Classic"
-                                                        })
-                                                        .font(theme::display(15.)),
-                                                    );
-                                                    theme::caption(
-                                                        ui,
-                                                        if self.confirmed_skin.as_ref() == Some(&(self.skin_path.clone(), self.slim)) {
-                                                            if self.offline {
-                                                                if self.local_profiles.iter().any(|p| p["id"].as_str() == Some(&self.local_profile) && p["skin_support_version"].as_str() == Some(&self.version)) {
-                                                                    "Guardada · soporte activado para esta versión."
-                                                                } else { "Guardada · sin activar en esta versión." }
-                                                            } else { "Confirmada en esta cuenta." }
-                                                        } else { "Seleccionada · pendiente de guardar o aplicar." },
-                                                    );
-                                                    ui.add(egui::Label::new(std::path::Path::new(&self.skin_path).file_name().unwrap_or_default().to_string_lossy()).truncate()).on_hover_text(&self.skin_path);
-                                                });
-                                            });
-                                        });
-                                    }
-                                    None => {
-                                        theme::panel().inner_margin(26).show(ui, |ui| {
-                                            ui.vertical_centered(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new(
-                                                        "Todavía no hay textura cargada.",
-                                                    )
-                                                    .font(theme::display(16.)),
-                                                );
-                                                theme::caption(
-                                                    ui,
-                                                    "Importa un PNG o descubre el catálogo en Explorar skins.",
-                                                );
-                                            });
-                                        });
-                                    }
-                                }
-                                ui.add_space(12.);
-                                 if self.offline {
-                                     ui.horizontal_wrapped(|ui| {
-                                         let valid = valid_local_name(&self.offline_name) && !self.version.is_empty();
-                                          if theme::button_state(ui, "Guardar y activar", theme::Tone::Primary,
-                                              egui::vec2(170., 38.), valid && self.texture.is_some()).clicked() {
-                                             self.configured("local_skin_enable");
-                                         }
-                                         if theme::button_state(ui, "Solo guardar", theme::Tone::Quiet,
-                                              egui::vec2(130., 38.), valid && self.texture.is_some()).clicked() {
-                                             self.configured("profile_save");
-                                         }
-                                         if theme::button_state(ui, "Quitar skin", theme::Tone::Quiet,
-                                             egui::vec2(110., 38.), valid && !self.local_profile.is_empty()).clicked() {
-                                             self.skin_path.clear();
-                                             self.texture = None;
-                                             self.clear_skin_publish();
-                                             self.configured("profile_save");
-                                         }
-                                     });
-                                      theme::caption(ui, "«Guardar y activar» guarda el perfil e instala CustomSkinLoader si tu versión y loader son compatibles. La skin se ve solo en tu cliente; los demás jugadores no la verán.");
-                                      if !valid_local_name(&self.offline_name) || self.version.is_empty() {
-                                          theme::caption(ui, "Primero elige una versión y un nombre válido en Jugar.");
-                                      }
-                                     theme::caption(ui, "Sin loader, usa «Solo guardar»: la skin queda en el perfil pero el juego no la mostrará.");
-                                 } else {
-                                 ui.horizontal_wrapped(|ui| {
-                                    if theme::button_state(
-                                        ui,
-                                        "Aplicar a mi cuenta",
-                                        theme::Tone::Primary,
-                                        egui::Vec2::new(210., 38.),
-                                        !self.account.is_empty() && self.texture.is_some(),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.preview(ctx);
-                                        if self.texture.is_some() {
-                                            self.send(json!({"action":"skin_upload","path":self.skin_path,"variant":if self.slim {"slim"} else {"classic"}}));
-                                        }
-                                    }
-                                    if theme::button_state(
-                                        ui,
-                                        "Restaurar predeterminada",
-                                        theme::Tone::Quiet,
-                                        egui::Vec2::new(210., 38.),
-                                        !self.account.is_empty(),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.send(json!({"action":"skin_reset"}));
-                                    }
-                                });
-                                 if self.account.is_empty() {
-                                    theme::caption(
-                                        ui,
-                                        "Necesitas una cuenta Microsoft con Minecraft Java para cambiar la skin.",
-                                    );
-                                 }
-                                 }
-                                 ui.add_space(12.);
-                                 self.skinsrestorer_ui(ui);
                             }
                             3 => {
                                 theme::header(
@@ -1951,12 +2313,21 @@ impl Launcher {
                                 } else {
                                     version_label(&self.version)
                                 };
-                                theme::caption(ui, &format!("{} · Versión: {}", if self.offline { format!("Perfil local: {}", self.offline_name) } else { "Instalación Microsoft".into() }, shown_version));
-                                ui.horizontal_wrapped(|ui| {
-                                    if theme::chip(ui, !self.mod_store_open, "Biblioteca") { self.mod_store_open = false; }
-                                    if theme::chip(ui, self.mod_store_open, "Descubrir en Modrinth") { self.mod_store_open = true; }
-                                    if theme::button_sized(ui, "Cambiar versión", theme::Tone::Quiet, egui::Vec2::new(150., 38.)).clicked() { self.tab = 0; }
-                                });
+                                 ui.horizontal_wrapped(|ui| {
+                                     theme::badge_icon(ui, icons::Icon::User, &if self.offline {
+                                         format!("Perfil local: {}", self.offline_name)
+                                     } else {
+                                         "Instalación Microsoft".into()
+                                     }, theme::SKY_BLUE);
+                                     theme::caption(ui, &format!("Versión: {shown_version}"));
+                                     if ui.link("Cambiar versión").clicked() {
+                                         self.tab = 0;
+                                     }
+                                 });
+                                 ui.horizontal_wrapped(|ui| {
+                                     if theme::chip(ui, !self.mod_store_open, "Biblioteca") { self.mod_store_open = false; }
+                                     if theme::chip(ui, self.mod_store_open, "Descubrir en Modrinth") { self.mod_store_open = true; }
+                                 });
                                 ui.add_space(8.);
                                 if self.mod_store_open {
                                     self.mod_catalog_ui(ui);
@@ -2275,24 +2646,19 @@ impl Launcher {
                                         });
                                     },
                                 );
-                                theme::block(
-                                    ui,
-                                    theme::SKY_BLUE,
-                                    "Cuenta Microsoft (avanzado)",
-                                    "Solo necesario para servidores oficiales y skins de cuenta.",
-                                    |ui| {
+                                egui::CollapsingHeader::new("Microsoft · Configuración avanzada")
+                                    .show(ui, |ui| {
+                                        let label = ui.label("ID de aplicación (desarrollo)");
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.client)
                                                 .desired_width(f32::INFINITY)
-                                                .margin(egui::Margin::symmetric(10, 8))
-                                                .hint_text("Client ID de tu aplicación de Azure"),
-                                        );
+                                                .margin(egui::Margin::symmetric(10, 8)),
+                                        ).labelled_by(label.id);
                                         theme::caption(
                                             ui,
-                                            "Si no tienes uno, juega en modo local: no requiere cuenta ni configuración. La sesión se guarda en el llavero del sistema, nunca en estos ajustes.",
+                                            "Solo para configurar un registro propio de SkyLauncher.",
                                         );
-                                    },
-                                );
+                                    });
                                 theme::block(
                                     ui,
                                     theme::GOLD,
@@ -2463,6 +2829,15 @@ impl Launcher {
 impl eframe::App for Launcher {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.ui(ctx);
+        if self.tab == 2
+            && !self.busy
+            && !self.offline
+            && !self.account.is_empty()
+            && !self.microsoft_skin_requested
+        {
+            self.load_microsoft_skin();
+        }
+        self.poll_browser_login(ctx);
     }
 }
 
@@ -2474,6 +2849,17 @@ impl Drop for Launcher {
 }
 
 const BACKEND_SOURCE: &str = include_str!("../backend.py");
+
+fn default_microsoft_client() -> String {
+    std::env::var("SKYLAUNCHER_MICROSOFT_CLIENT_ID")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            option_env!("SKYLAUNCHER_MICROSOFT_CLIENT_ID")
+                .unwrap_or_default()
+                .into()
+        })
+}
 
 fn python_path() -> std::ffi::OsString {
     if let Some(python) = std::env::var_os("MI_LAUNCHER_PYTHON") {
@@ -2585,6 +2971,10 @@ fn main() -> eframe::Result {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
+    command.env(
+        "SKYLAUNCHER_MICROSOFT_CLIENT_ID",
+        default_microsoft_client(),
+    );
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -2594,11 +2984,14 @@ fn main() -> eframe::Result {
     let child = command.spawn().expect(
         "No se pudo iniciar Python. Instala requirements.txt y configura MI_LAUNCHER_PYTHON.",
     );
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/skylauncher-icon.png"))
+        .expect("El icono de SkyLauncher debe ser un PNG válido.");
     eframe::run_native(
         "SkyLauncher · by T4skor",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_app_id("skylauncher")
+                .with_icon(icon)
                 .with_inner_size([1120., 820.])
                 .with_min_inner_size([800., 600.]),
             ..Default::default()
@@ -2702,19 +3095,29 @@ mod tests {
         assert!(!app.local_skin_active());
 
         app.version = "1.21.5".into();
-        app.tab = 2;
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let mut output = None;
-        for _ in 0..3 {
-            output = Some(render(&mut app, &ctx, egui::vec2(1120., 2000.), vec![]));
-        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1120., 820.),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.skinsrestorer_ui(ui));
+        });
         let texts: Vec<String> = output
-            .unwrap()
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                egui::Shape::Text(text)
+                    if shape
+                        .clip_rect
+                        .contains_rect(text.galley.rect.translate(text.pos.to_vec2())) =>
+                {
+                    Some(text.galley.text().to_owned())
+                }
                 _ => None,
             })
             .collect();
@@ -2822,6 +3225,7 @@ mod tests {
             version: "1.21.5".into(),
             snapshots: false,
             versions: vec![("1.21.5".into(), "release".into())],
+            catalog_unavailable: false,
             installed: vec!["fabric-loader-0.16.14-1.21.5".into()],
             search: String::new(),
             installed_only: false,
@@ -2833,6 +3237,8 @@ mod tests {
             offline: true,
             offline_name: "Alex".into(),
             login_url: String::new(),
+            login_poll_at: None,
+            login_manual: false,
             response_url: String::new(),
             skin_path: String::new(),
             slim: false,
@@ -2848,10 +3254,12 @@ mod tests {
             local_profile: String::new(),
             profile_delete: None,
             loader: 0,
-            skin_catalog: vec![],
-            catalog_after: String::new(),
-            catalog_loaded: false,
-            skin_store_open: false,
+            saved_skins: vec![],
+            microsoft_skin: None,
+            microsoft_skin_requested: false,
+            microsoft_skin_error: None,
+            skin_search: String::new(),
+            skin_source: None,
             skin_back: false,
             confirmed_skin: None,
             skin_publish_url: String::new(),
@@ -2867,6 +3275,11 @@ mod tests {
             mod_catalog_loaded: false,
             mod_install: None,
             loader_setup_open: false,
+            launch_account_open: false,
+            launch_loader: None,
+            launch_version_search: String::new(),
+            launch_targets: Default::default(),
+            landscape: None,
         }
     }
 
@@ -2956,11 +3369,30 @@ mod tests {
             })
             .expect("launch button must be rendered");
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(button));
-        assert!(button.top() > 400.);
+        assert!(button.top() > 450.);
         assert!(
-            button.left() > 550.,
-            "launch action should align to the right: {button:?}"
+            button.left() > 560.,
+            "launch action should sit at the end of the launch bar: {button:?}"
         );
+    }
+
+    #[test]
+    fn launch_selection_reuses_an_installed_loader_and_defers_a_missing_one() {
+        let mut app = fixture();
+        let fabric = "fabric-loader-0.16.14-1.21.5";
+        app.launch_targets
+            .insert(fabric.into(), ("1.21.5".into(), "fabric".into()));
+        app.choose_launch_target("1.21.5".into(), "fabric");
+        assert_eq!(app.version, fabric);
+        assert_eq!(app.launch_loader, None);
+
+        app.choose_launch_target("1.21.5".into(), "forge");
+        assert_eq!(app.launch_target(), ("1.21.5", "forge"));
+        assert_eq!(app.launch_loader, Some("forge"));
+
+        app.choose_launch_target("1.21.5".into(), "vanilla");
+        assert_eq!(app.launch_target(), ("1.21.5", "vanilla"));
+        assert_eq!(app.launch_loader, None);
     }
 
     #[test]
@@ -3009,7 +3441,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for expected in ["Cuenta Microsoft", "Perfil local"] {
+        for expected in ["Cuenta", "Versión", "Loader", "Instalar y jugar"] {
             assert!(
                 texts.iter().any(|text| text == expected),
                 "missing {expected}: {texts:?}"
@@ -3019,12 +3451,13 @@ mod tests {
             texts.iter().any(|text| text.contains("Local · Alex")),
             "launch summary should name the local player: {texts:?}"
         );
-        assert!(texts.iter().any(|text| text.contains("4 GB de RAM")));
+        assert!(!texts.iter().any(|text| text == "Cuenta Microsoft"));
     }
 
     #[test]
     fn first_run_shows_create_profile_without_picker() {
         let mut app = fixture();
+        app.launch_account_open = true;
         app.local_profiles.clear();
         app.local_profile.clear();
         let ctx = egui::Context::default();
@@ -3042,7 +3475,7 @@ mod tests {
                 })
                 .collect();
         }
-        assert!(texts.iter().any(|text| text == "Crear perfil"));
+        assert!(texts.iter().any(|text| text == "Guardar y jugar"));
         assert!(!texts.iter().any(|text| text == "Nuevo perfil"));
         assert!(!texts.iter().any(|text| text == "Guardar cambios"));
     }
@@ -3050,6 +3483,7 @@ mod tests {
     #[test]
     fn existing_profile_shows_picker_and_save_label() {
         let mut app = fixture();
+        app.launch_account_open = true;
         app.local_profiles = vec![json!({"id":"p1","name":"Alex","version":"1.21.5"})];
         app.local_profile = "p1".into();
         let ctx = egui::Context::default();
@@ -3090,7 +3524,10 @@ mod tests {
             })
         };
         assert!(has_text(&output, "1 versión"));
-        assert!(has_text(&output, "fabric-loader"));
+        assert!(has_text(&output, "Fabric 1.21.5"));
+        app.search = "fabric 1.21".into();
+        let output = render(&mut app, &ctx, size, vec![]);
+        assert!(has_text(&output, "Fabric 1.21.5"));
         app.search = "no-such-version".into();
         let output = render(&mut app, &ctx, size, vec![]);
         assert!(has_text(&output, "Ninguna versión coincide."));
@@ -3151,18 +3588,39 @@ mod tests {
     }
 
     #[test]
-    fn skin_catalog_fits_supported_windows_with_real_atlas_previews() {
+    fn personal_skin_library_ignores_unactivated_and_stale_profiles() {
+        let mut app = fixture();
+        let (sender, receiver) = mpsc::channel();
+        app.events = receiver;
+        sender
+            .send(json!({"event":"local_profiles","profiles":[
+                {"id":"active", "name":"Alex", "skin_name":"Nieve", "variant":"slim",
+             "version":"1.21.1", "skin_path":"active.png", "skin_support_version":"1.21.1", "skin_loaded":true},
+                {"id":"saved", "name":"Steve", "version":"1.21.1",
+                 "skin_path":"saved.png", "skin_support_version":""},
+            {"id":"stale", "name":"Kai", "version":"1.21.1",
+             "skin_path":"stale.png", "skin_support_version":"1.21.1", "skin_loaded":false},
+            ]}))
+            .unwrap();
+        app.drain(&egui::Context::default());
+        assert_eq!(app.saved_skins.len(), 1);
+        assert_eq!(app.saved_skins[0].name, "Nieve");
+        assert!(app.saved_skins[0].slim);
+    }
+
+    #[test]
+    fn saved_skins_fit_supported_windows_with_real_atlas_previews() {
         let mut app = fixture();
         let ctx = egui::Context::default();
         theme::install(&ctx);
         app.tab = 2;
-        app.skin_store_open = true;
-        app.catalog_loaded = true;
-        app.catalog_after = "a".repeat(32);
-        app.skin_catalog = (0..8)
-            .map(|index| CatalogSkin {
+        app.saved_skins = (0..8)
+            .map(|index| SavedSkin {
                 id: format!("{index:032x}"),
                 name: format!("Skin {index} {}", "long name ".repeat(10)),
+                owner: format!("Perfil {index}"),
+                path: format!("skin-{index}.png"),
+                slim: false,
                 texture: Some(ctx.load_texture(
                     format!("catalog-{index}"),
                     egui::ColorImage::new([64, 64], egui::Color32::WHITE),
@@ -3184,10 +3642,22 @@ mod tests {
                 ctx.used_rect()
             );
         }
+        app.skin_search = "  PERFIL 6  ".into();
+        let size = egui::vec2(800., 600.);
+        let _ = render(&mut app, &ctx, size, vec![]);
+        let output = render(&mut app, &ctx, size, vec![]);
+        let has = |value: &str| {
+            output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(value))
+        })
+        };
+        assert!(has("Skin 6"));
+        assert!(!has("Skin 5"));
+        assert!(!has("Página siguiente"));
     }
 
     #[test]
-    fn saved_profile_skin_warns_without_blocking_selected_version() {
+    fn only_prepared_skin_support_can_block_an_incompatible_version() {
         let mut app = fixture();
         app.local_profile = "a".repeat(32);
         app.local_profiles = vec![json!({
@@ -3199,11 +3669,52 @@ mod tests {
         app.local_profiles[0]["skin_support_version"] = json!(app.version);
         assert!(app.play_blocker().is_none());
         assert!(!app.skin_support_missing());
+        app.local_profiles[0]["skin_support_version"] = json!("1.19.4");
+        assert!(app.play_blocker().is_some());
+        app.local_profiles[0]["skin_support_version"] = json!("");
+        app.local_profiles[0]["skin_support_prepared"] = json!(true);
+        assert!(app.play_blocker().is_some());
+        app.local_profiles[0]["skin_support_prepared"] = json!(false);
         app.version = "other-version".into();
         assert!(app.play_blocker().is_none());
         assert!(app.skin_support_missing());
         app.local_profiles[0]["skin"] = json!("");
         assert!(app.play_blocker().is_none());
+    }
+
+    #[test]
+    fn focusing_a_clipped_skin_control_scrolls_it_into_view() {
+        let ctx = egui::Context::default();
+        let mut id = None;
+        let mut visible = false;
+        for frame in 0..3 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                if frame == 1 {
+                    ctx.memory_mut(|memory| memory.request_focus(id.unwrap()));
+                }
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(110.)
+                        .animated(false)
+                        .show(ui, |ui| {
+                            ui.add_space(250.);
+                            let disclosure =
+                                egui::CollapsingHeader::new("Publicar para servidores")
+                                    .show(ui, |_| {});
+                            let control = disclosure.header_response;
+                            id = Some(control.id);
+                            let clip = ui.clip_rect();
+                            visible = control.rect.top() >= clip.top()
+                                && control.rect.bottom() <= clip.bottom();
+                            reveal_control_on_focus(ui, &control);
+                        });
+                });
+            });
+            if frame == 0 {
+                assert!(!visible);
+            }
+        }
+        assert!(visible);
     }
 
     #[test]
@@ -3225,6 +3736,54 @@ mod tests {
         assert!(app.offline && app.slim);
         assert_eq!(app.account, "MicrosoftPlayer");
         assert!(app.texture.is_none());
+    }
+
+    #[test]
+    fn microsoft_account_opens_browser_flow_only_when_configured() {
+        for client in ["", "test-client"] {
+            let mut app = fixture();
+            app.offline = false;
+            app.client = client.into();
+            app.launch_account_open = true;
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let size = egui::vec2(800., 600.);
+            for _ in 0..2 {
+                render(&mut app, &ctx, size, vec![]);
+            }
+            let output = render(&mut app, &ctx, size, vec![]);
+            let button = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text() == "Abrir navegador" && text.pos.y < 480. =>
+                    {
+                        Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+                    }
+                    _ => None,
+                })
+                .expect("the browser action should be visible in the account window");
+
+            for pressed in [true, false] {
+                render(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(button),
+                        egui::Event::PointerButton {
+                            pos: button,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.pending_action == "login", !client.is_empty());
+            assert_eq!(app.tab, 0);
+        }
     }
 
     #[test]
@@ -3289,7 +3848,10 @@ mod tests {
             events: vec![event],
             ..Default::default()
         };
-        let _ = ctx.run(input.clone(), |ctx| app.ui(ctx));
+        let _ = ctx.run(input.clone(), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("focused_button")));
+            app.ui(ctx);
+        });
         assert_eq!(app.tab, 4);
         app.delete = Some("1.21.5".into());
         app.mod_delete = Some("example.jar".into());

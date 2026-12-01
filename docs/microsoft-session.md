@@ -1,5 +1,28 @@
 # Sesión Microsoft persistente
 
+## Iniciar sesión
+
+En **Jugar → Cuenta**, elige **Cuenta Microsoft** y pulsa **Abrir navegador**.
+Termina el acceso en el navegador; SkyLauncher recibe la respuesta automáticamente.
+Si el navegador no se abre, pulsa **Volver a abrir el navegador**. Puedes cancelar el intento
+desde esa misma pantalla. **Problemas con el navegador → Usar retorno manual**
+conserva la opción de pegar la URL para registros antiguos.
+
+### Configuración para distribuir el launcher
+
+Para habilitar el botón de inicio de sesión sin pedir el ID al jugador, compila
+con el ID público de una aplicación Microsoft autorizada en `SKYLAUNCHER_MICROSOFT_CLIENT_ID`.
+También puedes probarlo pasando esa variable al ejecutar SkyLauncher. Un ID introducido en
+**Ajustes → Microsoft · Configuración avanzada** tiene prioridad. No añadas ningún secreto.
+
+La aplicación debe admitir cuentas personales de Microsoft. En **Entra ID →
+Registros de aplicaciones → Autenticación**, añade **Aplicaciones móviles y de
+escritorio** y registra `http://localhost` como URI de redirección. El launcher
+elige un puerto local libre por intento. Si mantienes el retorno manual, registra
+también `https://login.microsoftonline.com/common/oauth2/nativeclient`.
+El registro por sí solo no concede acceso a la API de Minecraft; la aplicación
+necesita la autorización correspondiente.
+
 ## Comportamiento
 
 La aplicación Rust conserva una sola sesión Microsoft por directorio de datos.
@@ -56,8 +79,9 @@ Cerrar sesión y olvidar antes si quieres retirarlas.
 Olvidar sesión guardada permite reintentar el borrado tras desbloquear el llavero.
 Si no se puede escribir el indicador que desactiva la restauración, no se comunica
 un cierre de sesión exitoso.
-Iniciar un acceso nuevo desactiva antes la restauración de la credencial anterior,
-evitando que un fallo al guardar termine restaurando otra cuenta al reiniciar.
+Cancelar o dejar caducar un intento conserva la credencial anterior. Al aceptar
+la nueva cuenta, el launcher desactiva la restauración anterior antes de guardar
+la nueva credencial, evitando restaurar otra cuenta si el guardado falla.
 El cierre de sesión afecta al launcher, no a las cookies del navegador ni a otras aplicaciones.
 
 Los ayudantes de autenticación de minecraft-launcher-lib 8.0 no aceptan timeout.

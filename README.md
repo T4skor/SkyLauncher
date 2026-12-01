@@ -6,7 +6,7 @@
 
 **Your Minecraft, your way.**
 
-An independent Minecraft Java Edition launcher with a block-inspired interface.
+An independent Minecraft Java Edition launcher with a desktop interface built around the active game, account, version and loader.
 Built with Rust and a Python engine. UI language: Spanish.
 
 ![Rust](https://img.shields.io/badge/Rust-UI-7aaae2?style=flat-square)
@@ -30,11 +30,11 @@ Built with Rust and a Python engine. UI language: Spanish.
 
 Download the files from [GitHub Releases](https://github.com/T4skor/SkyLauncher/releases/latest). You do **not** need Rust, Cargo, or a compiler to install them.
 
-- **Windows 10/11 x64:** Get `SkyLauncher-0.3.0-windows-x64-setup.exe` from the [Windows mod loader hotfix](https://github.com/T4skor/SkyLauncher/releases/tag/v0.3.0-windows.1) and run it. Alternatively, unzip `SkyLauncher-0.3.0-windows-x64.zip` from the same release and run `SkyLauncher.exe` from the extracted folder (keep its `python/` folder beside it). No separate Python installation is needed. The binaries are unsigned, so Windows SmartScreen may warn you.
-- **Arch Linux x86_64:** Download both `skylauncher-0.3.0-4-x86_64.pkg.tar.zst` and `python-minecraft-launcher-lib-8.0-1.1-any.pkg.tar.zst` from the same release. Install them together so pacman resolves the remaining system dependencies:
+- **Windows 10/11 x64:** Run `SkyLauncher-0.4.0-windows-x64-setup.exe`. Alternatively, unzip `SkyLauncher-0.4.0-windows-x64.zip` and run `SkyLauncher.exe` from the extracted folder (keep its `python/` folder beside it). No separate Python installation is needed. The binaries are unsigned, so Windows SmartScreen may warn you.
+- **Arch Linux x86_64:** Download both `skylauncher-0.4.0-1-x86_64.pkg.tar.zst` and `python-minecraft-launcher-lib-8.0-1.1-any.pkg.tar.zst` from the same release. Install them together so pacman resolves the remaining system dependencies:
 
   ```bash
-  sudo pacman -U ./python-minecraft-launcher-lib-8.0-1.1-any.pkg.tar.zst ./skylauncher-0.3.0-4-x86_64.pkg.tar.zst
+  sudo pacman -U ./python-minecraft-launcher-lib-8.0-1.1-any.pkg.tar.zst ./skylauncher-0.4.0-1-x86_64.pkg.tar.zst
   skylauncher
   ```
 
@@ -50,7 +50,7 @@ yay -S --needed python-minecraft-launcher-lib
 git clone https://github.com/T4skor/SkyLauncher.git
 cd SkyLauncher
 python packaging/arch/build-local.py --output-dir "$PWD/dist/arch-build-local"
-sudo pacman -U dist/arch-build-local/skylauncher-0.3.0-4-x86_64.pkg.tar.zst
+sudo pacman -U dist/arch-build-local/skylauncher-0.4.0-1-x86_64.pkg.tar.zst
 skylauncher
 ```
 
@@ -68,7 +68,7 @@ python3 -m venv .venv
 cargo run --release --locked
 ```
 
-For Windows packaging, see [the build guide](docs/windows-build.md). Microsoft sign-in requires your own registered Client ID and may require Minecraft API approval; see [session setup](docs/microsoft-session.md).
+For Windows packaging, see [the build guide](docs/windows-build.md). Microsoft sign-in returns from the browser automatically when an approved application ID is configured. See [Microsoft sign-in setup](docs/microsoft-session.md) to supply an ID for your build.
 
 ## Documentation
 

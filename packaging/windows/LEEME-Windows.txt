@@ -1,4 +1,4 @@
-SkyLauncher 0.3.0 · by T4skor
+SkyLauncher 0.4.0 · by T4skor
 Launcher de Minecraft Java Edition para Windows 10/11 de 64 bits.
 
 CÓMO EJECUTAR
