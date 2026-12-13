@@ -1,0 +1,72 @@
+name: SkyLauncher WARP startup verification
+
+on:
+  push:
+    branches: [qa/windows-warp-041]
+
+permissions:
+  contents: read
+
+jobs:
+  warp:
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build Windows launcher and prepare isolated runtime
+        shell: pwsh
+        run: |
+          rustup update stable
+          cargo +stable build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $stage = Join-Path $env:RUNNER_TEMP 'SkyLauncher QA'
+          $embed = Join-Path $env:RUNNER_TEMP 'python-3.12.10-embed-amd64.zip'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile $embed
+          $hash = (Get-FileHash $embed -Algorithm SHA256).Hash
+          if ($hash -ne '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3') {
+            throw 'Unexpected Python runtime hash'
+          }
+          Expand-Archive $embed "$stage\python"
+          @("python312.zip", ".", "Lib/site-packages", "import site") |
+            Set-Content -Encoding ascii "$stage\python\python312._pth"
+          python -m pip install --only-binary=:all: --target "$stage\python\Lib\site-packages" "minecraft-launcher-lib==8.0" "requests>=2.32,<3" "keyring>=25,<27"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/release/skylauncher.exe "$stage/SkyLauncher.exe"
+      - name: Check that the isolated Windows software adapter renders the root window
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'SkyLauncher state'
+          $env:MI_LAUNCHER_DATA = Join-Path $env:RUNNER_TEMP 'SkyLauncher data'
+          $stage = Join-Path $env:RUNNER_TEMP 'SkyLauncher QA'
+          $logs = Join-Path $env:LOCALAPPDATA 'SkyLauncher\logs'
+          try {
+            $proc = Start-Process "$stage\SkyLauncher.exe" -ArgumentList '--safe-mode','--debug' -PassThru
+            $ready = $false
+            $end = (Get-Date).AddSeconds(50)
+            while ((Get-Date) -lt $end -and !$proc.HasExited) {
+              if ((Test-Path "$logs\launcher.log") -and (Select-String -Quiet -SimpleMatch 'Interfaz gráfica iniciada' "$logs\launcher.log")) {
+                $ready = $true
+                break
+              }
+              Start-Sleep -Milliseconds 250
+            }
+            if (!$ready -or !(Select-String -Quiet -Pattern 'DX12 seleccionado: .* \(Cpu\)' "$logs\launcher.log")) {
+              throw 'No completed root-frame readback with a Windows CPU adapter'
+            }
+            $window = Get-Process -Name SkyLauncher | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            if (!$window -or !$window.CloseMainWindow() -or !$proc.WaitForExit(7000) -or $proc.ExitCode -ne 0) {
+              throw 'WARP window did not close normally'
+            }
+          } finally {
+            Get-Process -Name SkyLauncher -ErrorAction SilentlyContinue | Stop-Process -ErrorAction SilentlyContinue
+            foreach ($name in @('launcher.log', 'backend.log', 'crash.log')) {
+              if (Test-Path "$logs\$name") {
+                Get-Content "$logs\$name" | Select-String 'Probando|DX12 |Interfaz|Código|adapter|WGPU error|Panic|Python|SO=|create_factory' | Select-Object -Last 60
+              }
+            }
+          }
