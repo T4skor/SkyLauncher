@@ -4,10 +4,9 @@
 
 # SkyLauncher
 
-**Your Minecraft, your way.**
+**An independent desktop launcher for Minecraft: Java Edition.**
 
-An independent Minecraft Java Edition launcher with a desktop interface built around the active game, account, version and loader.
-Built with Rust and a Python engine. UI language: Spanish.
+Create separate profiles for your worlds and mods, install Minecraft versions and loaders, and manage your skins in one place. Available for Windows and Arch Linux, with a Spanish-language interface.
 
 ![Rust](https://img.shields.io/badge/Rust-UI-7aaae2?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-engine-74c96b?style=flat-square)
@@ -26,12 +25,12 @@ Built with Rust and a Python engine. UI language: Spanish.
 > [!NOTE]
 > Local profiles do not grant access to Realms or authenticated servers. Local skins are visible on your own client only unless supported by a server or plugin. Publishing a skin to MineSkin makes its texture URL public.
 
-## Download prebuilt releases
+## Download
 
-Download the files from [GitHub Releases](https://github.com/T4skor/SkyLauncher/releases/latest). You do **not** need Rust, Cargo, or a compiler to install them.
+Get the installer or packages from [the latest release](https://github.com/T4skor/SkyLauncher/releases/latest).
 
-- **Windows 10/11 x64:** Run `SkyLauncher-0.4.1-windows-x64-setup.exe`. Alternatively, unzip `SkyLauncher-0.4.1-windows-x64.zip` and run `SkyLauncher.exe` from the extracted folder (keep its `python/` folder beside it). No separate Python installation is needed. The binaries are unsigned, so Windows SmartScreen may warn you. If the launcher will not start, open `Diagnostico.cmd` and check `%LOCALAPPDATA%\SkyLauncher\logs\`.
-- **Arch Linux x86_64:** Download both `skylauncher-0.4.1-1-x86_64.pkg.tar.zst` and `python-minecraft-launcher-lib-8.0-1.1-any.pkg.tar.zst` from the same release. Install them together so pacman resolves the remaining system dependencies:
+- **Windows 10 or 11:** Run the installer, or extract the entire portable ZIP and open `SkyLauncher.exe`. Python is included. The downloads are unsigned, so Windows SmartScreen may show a prompt.
+- **Arch Linux:** Download both `.pkg.tar.zst` files from the same release and install them together:
 
   ```bash
   sudo pacman -U ./python-minecraft-launcher-lib-8.0-1.1-any.pkg.tar.zst ./skylauncher-0.4.1-1-x86_64.pkg.tar.zst
@@ -40,7 +39,7 @@ Download the files from [GitHub Releases](https://github.com/T4skor/SkyLauncher/
 
 The Arch package uses system Python and a system keyring; a Java runtime compatible with your Minecraft version may also be needed. Packages target Arch Linux, not other Linux distributions. SkyLauncher is **not on AUR**.
 
-## Build on Arch Linux · x86_64
+## Build on Arch Linux
 
 If you prefer building the package yourself (requires `yay` for one Python dependency):
 
@@ -58,7 +57,7 @@ Use a new output directory if `dist/arch-build-local` already exists. If the AUR
 
 ## Run from source
 
-Requires Rust/Cargo, Python 3.10+, and a graphical Linux session with OpenGL and X11 or Wayland:
+Requires Rust with Cargo, Python 3.10 or later, and a Linux desktop session:
 
 ```bash
 git clone https://github.com/T4skor/SkyLauncher.git
@@ -74,4 +73,4 @@ For Windows packaging, see [the build guide](docs/windows-build.md). Microsoft s
 
 [Arch packaging](docs/arch-package.md) · [Profiles, mods & skins](docs/loaders-profiles-skins.md) · [Microsoft sessions](docs/microsoft-session.md)
 
-SkyLauncher is not affiliated with Mojang or Microsoft. Source code: MIT. Bundled Tektur font: OFL-1.1.
+SkyLauncher is licensed under the [MIT License](LICENSE) and is not affiliated with Mojang or Microsoft.
