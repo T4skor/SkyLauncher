@@ -6,8 +6,8 @@
 Windows 10/11 x64 a partir del código de `mi-launcher/`:
 
 ```text
-dist/SkyLauncher-0.4.0-windows-x64.zip
-dist/SkyLauncher-0.4.0-windows-x64-setup.exe
+dist/SkyLauncher-0.4.1-windows-x64.zip
+dist/SkyLauncher-0.4.1-windows-x64-setup.exe
 dist/windows/SkyLauncher/SkyLauncher.exe
 dist/windows/SkyLauncher/python/…
 ```
@@ -80,6 +80,7 @@ Variables útiles:
 SkyLauncher/
 ├── SkyLauncher.exe
 ├── SkyLauncher.ico
+├── Diagnostico.cmd
 ├── LEEME-Windows.txt
 └── python/
     ├── python.exe
@@ -96,6 +97,58 @@ hash coincida y se puede borrar sin perder datos.
 
 El ejecutable busca `python.exe` junto a sí mismo. No hace falta Python instalado
 en el equipo destino, ni permisos de administrador, ni variables de entorno.
+`MI_LAUNCHER_PYTHON` permite elegir explícitamente otro intérprete.
+
+## Diagnóstico y renderizado
+
+Ejecuta `Diagnostico.cmd` desde el ZIP extraído o abre **Diagnóstico** en el
+menú Inicio. Desde PowerShell:
+
+```powershell
+Start-Process .\SkyLauncher.exe -ArgumentList '--diagnostics','--debug' -NoNewWindow -Wait -PassThru
+Start-Process .\SkyLauncher.exe -ArgumentList '--debug','--renderer','glow' -NoNewWindow -Wait -PassThru
+.\SkyLauncher.exe --safe-mode
+```
+
+`--diagnostics` prueba el arranque de Python y sus importaciones, carga DLL del
+sistema, enumera adaptadores, comprueba los permisos de escritura y no inicia
+eframe ni hace solicitudes de red. La enumeración no demuestra que un driver
+sea capaz de crear y presentar una superficie para SkyLauncher.
+
+En Windows, `--renderer auto` prueba **Glow (OpenGL/WGL)**, **DX12 de hardware**
+y después **WARP (DX12 por software)**. Cada intento inicia un proceso distinto:
+los errores o bloqueos previos a la primera imagen no dejan un bucle de
+ventanas o estado del driver reutilizable por el intento siguiente. Se puede
+seleccionar `glow`, `dx12` o `warp` explícitamente. `--safe-mode` equivale a
+seleccionar WARP. `SKYLAUNCHER_RENDERER` tiene los mismos valores y se usa si
+no se indicó una opción en la línea de comandos. En Linux se conserva Glow y el
+modo seguro solicita software al driver Mesa con `LIBGL_ALWAYS_SOFTWARE=1`.
+wgpu enumera los adaptadores DX12 antes de escoger el de software: un driver que
+bloquee o aborte toda la enumeración puede afectar también a WARP. El supervisor
+limita el tiempo de cada intento y muestra el error si ninguno arranca.
+
+wgpu 24 pide al menos el nivel de características D3D 11_0 al crear un
+dispositivo DX12. Una GeForce 9500 GS con un controlador antiguo puede carecer
+de un WGL funcional y tampoco representa un candidato de hardware para DX12.
+WARP depende del runtime gráfico de Windows y no acelera Minecraft. Vulkan no
+se selecciona: necesita un ICD compatible; no resuelve el caso de la 9500 GS.
+No se incluye Mesa para Windows; sustituir `opengl32.dll` añadiría dependencias
+que habría que distribuir y validar por separado.
+Referencias: [lista de GPU del controlador legado de NVIDIA][nvidia-legacy]
+y [requisitos de WARP en Windows][warp].
+
+[nvidia-legacy]: https://download.nvidia.com/XFree86/Linux-x86_64/340.108/README/supportedchips.html
+[warp]: https://learn.microsoft.com/windows/win32/direct3darticles/directx-warp
+
+Los logs se escriben en `%LOCALAPPDATA%\SkyLauncher\logs\`. En Linux quedan en
+`$XDG_STATE_HOME/skylauncher/logs/` o `~/.local/state/skylauncher/logs/`.
+`launcher.log` recoge el arranque y los intentos gráficos; `backend.log`, Python
+y categorías de stderr; `crash.log`, los fallos fatales y backtraces de Rust.
+Cada archivo rota a `.1` al llegar a 1 MiB. `--debug` añade detalle gráfico.
+Las peticiones JSON, credenciales y mensajes libres de Python se excluyen.
+El cargador PE y SmartScreen actúan antes de que Rust pueda escribir logs; si
+no aparece ninguno, comprueba la extracción, el SHA-256 y el historial de
+protección en Windows.
 
 ## Instalador
 
@@ -118,9 +171,9 @@ Comprobar el contenido y el motor con el Python embebido. En Linux se puede usar
 Wine para una prueba de humo, aunque la validación final debe hacerse en Windows:
 
 ```sh
-unzip -l dist/SkyLauncher-0.4.0-windows-x64.zip | head
-sha256sum dist/SkyLauncher-0.4.0-windows-x64.zip \
-  dist/SkyLauncher-0.4.0-windows-x64-setup.exe
+unzip -l dist/SkyLauncher-0.4.1-windows-x64.zip | head
+sha256sum dist/SkyLauncher-0.4.1-windows-x64.zip \
+  dist/SkyLauncher-0.4.1-windows-x64-setup.exe
 
 cp backend.py dist/cache/test-backend.py
 WINEDEBUG=-all WINEPREFIX=/tmp/opencode/wine bash -c '

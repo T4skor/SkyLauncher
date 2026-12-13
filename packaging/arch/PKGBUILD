@@ -1,7 +1,7 @@
 # Local source recipe. Before submitting to AUR, publish a tagged release,
 # set url/source to its public HTTPS URLs, and regenerate checksums/.SRCINFO.
 pkgname=skylauncher
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc='Independent Minecraft Java launcher with local profiles, mod loaders and skins'
 arch=('x86_64')
@@ -31,6 +31,7 @@ depends=(
 makedepends=('cargo')
 checkdepends=('desktop-file-utils')
 optdepends=(
+  'mesa: Software OpenGL renderer for --safe-mode'
   'java-runtime: Java compatible with your Minecraft version and mod loader installers'
   'gnome-keyring: Secret Service provider to remember Microsoft sessions (or use KWallet)'
   'kwallet: Alternative Secret Service provider for Microsoft sessions'

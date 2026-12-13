@@ -31,11 +31,11 @@ python packaging/arch/build-local.py
 ```
 
 El comando muestra un directorio nuevo bajo `dist/arch-build-…/`. Construye
-un paquete `skylauncher-0.4.0-1-x86_64.pkg.tar.zst`, pero no lo instala.
+un paquete `skylauncher-0.4.1-1-x86_64.pkg.tar.zst`, pero no lo instala.
 Usa la ruta concreta mostrada para instalarlo:
 
 ```sh
-sudo pacman -U /ruta/al/skylauncher-0.4.0-1-x86_64.pkg.tar.zst
+sudo pacman -U /ruta/al/skylauncher-0.4.1-1-x86_64.pkg.tar.zst
 ```
 
 Después aparece **SkyLauncher** en el menú de juegos y se puede ejecutar:
@@ -118,7 +118,7 @@ en una misma transacción desde la raíz del proyecto:
 ```sh
 sudo pacman -U \
   dist/arch-python-minecraft-launcher-lib-8.0-1.1/python-minecraft-launcher-lib-8.0-1.1-any.pkg.tar.zst \
-  dist/arch-build-local/skylauncher-0.4.0-1-x86_64.pkg.tar.zst
+  dist/arch-build-local/skylauncher-0.4.1-1-x86_64.pkg.tar.zst
 ```
 
 Para reconstruir solo la dependencia:
@@ -171,7 +171,7 @@ Antes de distribuir una release, revisar:
 ```sh
 makepkg --verifysource
 makepkg
-namcap PKGBUILD skylauncher-0.4.0-1-x86_64.pkg.tar.zst
+namcap PKGBUILD skylauncher-0.4.1-1-x86_64.pkg.tar.zst
 ```
 
 Ejecuta esos comandos dentro de la salida preparada. `namcap` es una herramienta

@@ -32,6 +32,7 @@ class PackagingTests(unittest.TestCase):
                 names = archive.getnames()
                 self.assertIn(f"skylauncher-{VERSION}/LICENSE", names)
                 self.assertIn(f"skylauncher-{VERSION}/packaging/arch/skylauncher.desktop", names)
+                self.assertIn(f"skylauncher-{VERSION}/tests/startup.rs", names)
                 forbidden = {".venv", "target", "dist", "__pycache__", ".git", "profiles.json", "rust-config.json"}
                 for name in names:
                     self.assertTrue(name.startswith(f"skylauncher-{VERSION}/"))
@@ -50,6 +51,7 @@ class PackagingTests(unittest.TestCase):
                     "packaging/windows/build-windows.sh",
                     "packaging/windows/installer.nsi",
                     "packaging/windows/LEEME-Windows.txt",
+                    "packaging/windows/Diagnostico.cmd",
                     "docs/windows-build.md",
                 ):
                     self.assertIn(prefix + relative, names)

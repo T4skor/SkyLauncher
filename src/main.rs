@@ -2,19 +2,20 @@
 
 use eframe::egui;
 mod icons;
+mod startup;
 mod theme;
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::ChildStdin,
     sync::mpsc,
     time::{Duration, Instant},
 };
 
 struct Launcher {
-    child: Child,
+    child: startup::backend::Backend,
     input: ChildStdin,
     events: mpsc::Receiver<Value>,
     tab: usize,
@@ -80,6 +81,10 @@ struct Launcher {
     launch_version_search: String,
     launch_targets: std::collections::HashMap<String, (String, String)>,
     landscape: Option<egui::TextureHandle>,
+    #[cfg(not(windows))]
+    startup_frames: u8,
+    #[cfg(windows)]
+    graphics_startup: startup::GraphicsStartup,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -171,32 +176,19 @@ const LOADERS: [(&str, &str); 4] = [
 ];
 
 impl Launcher {
-    fn new(cc: &eframe::CreationContext<'_>, mut child: Child) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, connection: startup::backend::Connection) -> Self {
         theme::install(&cc.egui_ctx);
-        let input = child.stdin.take().unwrap();
-        let output = child.stdout.take().unwrap();
-        let (tx, events) = mpsc::channel();
-        let ctx = cc.egui_ctx.clone();
-        std::thread::spawn(move || {
-            // Some Java installers also write to this pipe, using the system encoding.
-            for line in BufReader::new(output).split(b'\n') {
-                let Ok(line) = line else { break };
-                if let Ok(event) = serde_json::from_slice(&line) {
-                    if tx.send(event).is_err() {
-                        return;
-                    }
-                    ctx.request_repaint();
-                }
-            }
-            let _ = tx.send(json!({"event":"error","text":"El motor se ha cerrado. Comprueba Python y requirements.txt; reinicia el launcher."}));
-            ctx.request_repaint();
-        });
-        let mut app = Self {
+        let startup::backend::Connection {
+            child,
+            input,
+            events,
+        } = connection;
+        let app = Self {
             child,
             input,
             events,
             tab: 0,
-            busy: false,
+            busy: cfg!(windows),
             status: "Preparando…".into(),
             progress: 0.,
             client: default_microsoft_client(),
@@ -258,8 +250,18 @@ impl Launcher {
             launch_version_search: String::new(),
             launch_targets: Default::default(),
             landscape: theme::load_landscape(&cc.egui_ctx),
+            #[cfg(not(windows))]
+            startup_frames: 0,
+            #[cfg(windows)]
+            graphics_startup: startup::GraphicsStartup::Waiting,
         };
-        app.send(json!({"action":"init","defer_versions":true}));
+        #[cfg(not(windows))]
+        {
+            let mut app = app;
+            app.send(json!({"action":"init","defer_versions":true}));
+            app
+        }
+        #[cfg(windows)]
         app
     }
 
@@ -509,6 +511,16 @@ impl Launcher {
                     ) {
                         self.clear_browser_login();
                     }
+                }
+                "backend_closed" => {
+                    startup::backend::status(&mut self.child);
+                    self.status =
+                        "El motor se ha cerrado. Consulta backend.log y reinicia SkyLauncher."
+                            .into();
+                    self.last_error = true;
+                    self.busy = false;
+                    self.pending_action.clear();
+                    self.clear_browser_login();
                 }
                 "progress" => self.progress = v["value"].as_f64().unwrap_or(0.) as f32,
                 "profile" => {
@@ -2828,7 +2840,24 @@ impl Launcher {
 
 impl eframe::App for Launcher {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if self.graphics_startup.before_update(ctx) {
+            self.busy = false;
+            self.send(json!({"action":"init","defer_versions":true}));
+        }
         self.ui(ctx);
+        #[cfg(not(windows))]
+        match self.startup_frames {
+            0 => {
+                self.startup_frames = 1;
+                ctx.request_repaint();
+            }
+            1 => {
+                self.startup_frames = 2;
+                startup::renderer_ready();
+            }
+            _ => {}
+        }
         if self.tab == 2
             && !self.busy
             && !self.offline
@@ -2838,13 +2867,6 @@ impl eframe::App for Launcher {
             self.load_microsoft_skin();
         }
         self.poll_browser_login(ctx);
-    }
-}
-
-impl Drop for Launcher {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -2868,6 +2890,15 @@ fn python_path() -> std::ffi::OsString {
     // Distribution packages must never use a build machine's virtual environment.
     if let Some(python) = option_env!("SKYLAUNCHER_SYSTEM_PYTHON") {
         return python.into();
+    }
+    // The portable Windows distribution must use its adjacent runtime. In
+    // particular, don't fall through to a Microsoft Store alias on PATH.
+    #[cfg(all(windows, not(debug_assertions)))]
+    if let Ok(exe) = std::env::current_exe() {
+        return exe
+            .with_file_name("python")
+            .join("python.exe")
+            .into_os_string();
     }
     let exe_name = if cfg!(windows) {
         "python.exe"
@@ -2900,28 +2931,22 @@ fn python_path() -> std::ffi::OsString {
     }
 }
 
-fn runtime_cache_dir() -> PathBuf {
+fn runtime_cache_dir() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
     #[cfg(windows)]
-    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(base).join("SkyLauncher").join("runtime");
+    {
+        absolute("LOCALAPPDATA").map(|base| base.join("SkyLauncher/runtime"))
     }
     #[cfg(not(windows))]
     {
-        if let Some(base) = std::env::var_os("XDG_CACHE_HOME") {
-            return PathBuf::from(base).join("skylauncher").join("runtime");
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home)
-                .join(".cache")
-                .join("skylauncher")
-                .join("runtime");
-        }
+        absolute("XDG_CACHE_HOME")
+            .or_else(|| absolute("HOME").map(|home| home.join(".cache")))
+            .map(|base| base.join("skylauncher/runtime"))
     }
-    std::env::temp_dir().join("skylauncher").join("runtime")
-}
-
-fn backend_script() -> io::Result<PathBuf> {
-    backend_script_in(&runtime_cache_dir(), BACKEND_SOURCE)
 }
 
 /// Windows rejects a command line over 32767 characters, so the engine is
@@ -2939,70 +2964,23 @@ fn backend_script_in(directory: &Path, source: &str) -> io::Result<PathBuf> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     };
-    if is_file()? {
-        if fs::read(&path)?.as_slice() == source.as_bytes() {
-            return Ok(path);
-        }
-        fs::remove_file(&path)?;
+    if is_file()? && fs::read(&path)?.as_slice() == source.as_bytes() {
+        return Ok(path);
     }
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(mut file) => {
-            file.write_all(source.as_bytes())?;
-            Ok(path)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && is_file()? => Ok(path),
-        Err(error) => Err(error),
-    }
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    temporary.write_all(source.as_bytes())?;
+    temporary.persist(&path).map_err(|error| error.error)?;
+    Ok(path)
 }
 
-fn main() -> eframe::Result {
-    let python = python_path();
-    let script =
-        backend_script().expect("No se pudo preparar el motor Python en la caché del usuario.");
-    let mut command = Command::new(python);
-    command
-        .arg("-u")
-        .arg(script)
-        .env("PYTHONIOENCODING", "utf-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-    command.env(
-        "SKYLAUNCHER_MICROSOFT_CLIENT_ID",
-        default_microsoft_client(),
-    );
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let child = command.spawn().expect(
-        "No se pudo iniciar Python. Instala requirements.txt y configura MI_LAUNCHER_PYTHON.",
-    );
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/skylauncher-icon.png"))
-        .expect("El icono de SkyLauncher debe ser un PNG válido.");
-    eframe::run_native(
-        "SkyLauncher · by T4skor",
-        eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_app_id("skylauncher")
-                .with_icon(icon)
-                .with_inner_size([1120., 820.])
-                .with_min_inner_size([800., 600.]),
-            ..Default::default()
-        },
-        Box::new(move |cc| Ok(Box::new(Launcher::new(cc, child)))),
-    )
+fn main() -> std::process::ExitCode {
+    startup::main()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn library_filters_combine_state_and_case_insensitive_query() {
@@ -3212,7 +3190,7 @@ mod tests {
         let input = child.stdin.take().unwrap();
         let (_, events) = mpsc::channel();
         Launcher {
-            child,
+            child: startup::backend::Backend::new(child),
             input,
             events,
             tab: 0,
@@ -3280,6 +3258,10 @@ mod tests {
             launch_version_search: String::new(),
             launch_targets: Default::default(),
             landscape: None,
+            #[cfg(not(windows))]
+            startup_frames: 0,
+            #[cfg(windows)]
+            graphics_startup: startup::GraphicsStartup::Ready,
         }
     }
 

@@ -79,6 +79,7 @@ Section "SkyLauncher" SecMain
 
   CreateDirectory "$SMPROGRAMS\SkyLauncher"
   CreateShortCut "$SMPROGRAMS\SkyLauncher\SkyLauncher.lnk" "$INSTDIR\${APP_EXE}" "" "${SHORTCUT_ICON}" 0
+  CreateShortCut "$SMPROGRAMS\SkyLauncher\Diagnóstico.lnk" "$SYSDIR\cmd.exe" '/d /c ""$INSTDIR\Diagnostico.cmd""' "${SHORTCUT_ICON}" 0
   CreateShortCut "$SMPROGRAMS\SkyLauncher\Desinstalar SkyLauncher.lnk" "$INSTDIR\Uninstall.exe"
   CreateShortCut "$DESKTOP\SkyLauncher.lnk" "$INSTDIR\${APP_EXE}" "" "${SHORTCUT_ICON}" 0
 
@@ -100,6 +101,7 @@ Section "Uninstall"
   SetShellVarContext current
   Delete "$DESKTOP\SkyLauncher.lnk"
   Delete "$SMPROGRAMS\SkyLauncher\SkyLauncher.lnk"
+  Delete "$SMPROGRAMS\SkyLauncher\Diagnóstico.lnk"
   Delete "$SMPROGRAMS\SkyLauncher\Desinstalar SkyLauncher.lnk"
   RMDir "$SMPROGRAMS\SkyLauncher"
   RMDir /r "$INSTDIR"

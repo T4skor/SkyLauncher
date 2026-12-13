@@ -32,7 +32,8 @@ profile = None
 pending = None
 browser_login = None
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge", "quilt": "Quilt"}
-AGENT = "SkyLauncher/0.3.0 (Minecraft desktop launcher)"
+LAUNCHER_VERSION = os.environ.get("SKYLAUNCHER_VERSION", "0.4.1")
+AGENT = f"SkyLauncher/{LAUNCHER_VERSION} (Minecraft desktop launcher)"
 MAX_SKIN = 2 * 1024 * 1024
 profile_client = ""
 profile_deadline = 0.
@@ -1565,7 +1566,7 @@ def dispatch(req):
             return
         options = {"username": identity["name"], "uuid": identity["id"], "token": identity["access_token"],
                    "jvmArguments": [f"-Xmx{cfg['ram']}G", "-Xms512M"], "launcherName": "SkyLauncher",
-                   "launcherVersion": "0.3.0", "gameDirectory": str(game)}
+                   "launcherVersion": LAUNCHER_VERSION, "gameDirectory": str(game)}
         if cfg["java"].strip():
             options["executablePath"] = os.path.expanduser(cfg["java"].strip())
         command = mc.command.get_minecraft_command(cfg["version"], str(GAME), options)
@@ -1646,18 +1647,41 @@ if __name__ == "__main__":
     # using a regional code page, terminating the process on Unicode paths.
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["--probe"]:
+        # Check imports (including native extensions), and actual write access
+        # without touching settings, authentication, the network or game files.
+        import ssl
+        import keyring
+        import sqlite3
+        import zlib
+        if sys.platform == "win32":
+            from keyring.backends.Windows import WinVaultKeyring
+        if DATA.exists():
+            directory = DATA
+        else:
+            directory = next(parent for parent in DATA.absolute().parents if parent.exists())
+        with tempfile.TemporaryFile(dir=directory) as probe:
+            probe.write(b"SkyLauncher")
+        emit("backend_ready", version=list(sys.version_info[:3]), bits=struct.calcsize("P") * 8,
+             windows_build=sys.getwindowsversion().build if sys.platform == "win32" else None)
+        sys.exit(0)
+    if sys.argv[1:] == ["--launcher-protocol"]:
+        emit("backend_ready", version=list(sys.version_info[:3]), bits=struct.calcsize("P") * 8)
     for line in sys.stdin:
         try:
             dispatch(json.loads(line))
         except UserError as exc:
+            print(type(exc).__name__, file=sys.stderr)
             emit("error", text=str(exc))
         except ValueError as exc:
+            print(type(exc).__name__, file=sys.stderr)
             # Los errores de librerías de autenticación pueden contener respuestas privadas.
             emit("error", text=str(exc) if type(exc) is ValueError and str(exc) in (
                 "Introduce el Client ID en Ajustes", "Inicia sesión para jugar", "Inicia sesión primero",
                 "Nombre local: usa entre 3 y 16 letras, números o guiones bajos",
                 "La cuenta no tiene una skin personalizada activa", "El PNG supera 2 MB") else "Datos no válidos o sesión caducada. Revisa los ajustes e inicia sesión de nuevo.")
         except Exception as exc:
+            print(type(exc).__name__, file=sys.stderr)
             emit("error", text=f"No se pudo completar: {type(exc).__name__}. Consulta la ayuda del README.")
         finally:
             emit("done")

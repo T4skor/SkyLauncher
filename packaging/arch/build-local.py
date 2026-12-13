@@ -22,9 +22,9 @@ FILES = (
     "packaging/arch/skylauncher.desktop", "packaging/arch/skylauncher.svg",
     "packaging/arch/python-minecraft-launcher-lib/PKGBUILD",
     "packaging/windows/build-windows.sh", "packaging/windows/installer.nsi",
-    "packaging/windows/LEEME-Windows.txt",
+    "packaging/windows/LEEME-Windows.txt", "packaging/windows/Diagnostico.cmd",
 )
-TREES = (("src", ".rs"), ("tests", ".py"), ("docs", ".md"))
+TREES = (("src", ".rs"), ("tests", ".py"), ("tests", ".rs"), ("docs", ".md"))
 
 
 def source_files(root):
