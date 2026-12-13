@@ -1,5 +1,5 @@
 @echo off
-start "" /wait "%~dp0SkyLauncher.exe" --diagnostics --debug
+"%~dp0SkyLauncher.exe" --diagnostics --debug
 set "result=%ERRORLEVEL%"
 echo.
 echo Codigo de salida: %result%
